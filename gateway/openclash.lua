@@ -23,8 +23,16 @@ local function connection()
     return socket
 end
 
+local function read_clash_secret()
+    local handle = io.open("/etc/ilink/clash_secret", "r")
+    if not handle then return "" end
+    local value = handle:read("*l") or ""
+    handle:close()
+    return (value:gsub("%s+$", ""))
+end
+
 local function request(method, path, body)
-    local secret = io.open("/etc/ilink/clash_secret"):read("*l")
+    local secret = read_clash_secret()
     local payload = body and json.stringify(body) or ""
     local socket = connection()
     local head = table.concat({
@@ -69,8 +77,6 @@ local function request(method, path, body)
     return json.parse(response_body) or error("invalid controller JSON")
 end
 
--- Only what the phone renders: the kernel's raw node objects carry provider
--- metadata and history arrays that would triple the payload.
 local function clean_node(node, with_now)
     local history = node.history or {}
     local last = history[#history] or {}
@@ -83,9 +89,6 @@ local function clean_node(node, with_now)
     }
 end
 
--- uci is what OpenClash actually loads on start, so switches made outside
--- iLink (LuCI, SSH) are picked up on every read. The snapshot file is only
--- a fallback for gateways that predate config_path.
 local function current_config()
     local handle = io.popen("uci -q get openclash.config.config_path 2>/dev/null")
     local value = handle and handle:read("*l") or ""
@@ -125,7 +128,6 @@ function M.connections()
 end
 
 function M.overview()
-    -- One round trip for the page: status plus the trimmed group tree.
     local status = M.status()
     status.groups = M.groups().groups
     return status
@@ -138,7 +140,6 @@ function M.groups()
         if proxy.type == "Selector" or proxy.type == "URLTest" or proxy.type == "Fallback" then
             local group = clean_node(proxy, true)
             local nodes = {}
-            -- Iterate the raw kernel object: the trimmed copy drops `all`.
             for _, name in ipairs(type(proxy.all) == "table" and proxy.all or {}) do
                 if proxies[name] then nodes[#nodes + 1] = clean_node(proxies[name]) end
             end
@@ -150,8 +151,6 @@ function M.groups()
     return { groups = result }
 end
 
--- Airports inject their quota into the profile as pseudo-nodes; read it from
--- the file instead of parsing provider HTML.
 local function quota_of(path)
     local handle = io.open(path, "rb")
     if not handle then return nil, nil end
@@ -196,13 +195,11 @@ function M.configs()
         end
     end
     table.sort(entries, function(a, b) return a.name < b.name end)
-    -- Keep the flat list for older clients and add the richer rows.
     local names = {}
     for _, item in ipairs(entries) do names[#names + 1] = item.name end
     return { configs = names, current = current, entries = entries }
 end
 
--- Privileged actions run through the ACL-gated rpcd helper, never as a shell.
 local function action(name, arguments)
     local connection = require("ubus").connect()
     if not connection then error("ubus unavailable") end
@@ -220,8 +217,15 @@ function M.service(body)
     return action("openclash", { op = op })
 end
 
--- Tests every node of a group in one core call; entries for failed nodes
--- arrive as tables and are reported as 0 so the client can mark them dead.
+function M.mode(body)
+    local mode = type(body) == "table" and tostring(body.mode or ""):lower() or ""
+    if mode ~= "rule" and mode ~= "global" and mode ~= "direct" then
+        error("invalid mode")
+    end
+    request("PATCH", "/configs", { mode = mode })
+    return { mode = mode }
+end
+
 function M.group_delay(body)
     if not valid_name(body.group) then
         error("invalid group")

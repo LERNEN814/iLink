@@ -1,5 +1,163 @@
-import 'package:luci_mobile/models/client.dart';
-import 'package:luci_mobile/models/interface.dart';
+enum ConnectionType { wired, wireless, unknown }
+
+class Client {
+  const Client({
+    required this.ipAddress,
+    required this.macAddress,
+    required this.hostname,
+    this.vendor,
+    this.connectionType = ConnectionType.unknown,
+    this.ipv6Addresses,
+    this.isOnline,
+  });
+
+  final String ipAddress;
+  final String macAddress;
+  final String hostname;
+  final String? vendor;
+  final ConnectionType connectionType;
+  final List<String>? ipv6Addresses;
+  final bool? isOnline;
+
+  static ConnectionType _determineConnectionType(Map<String, dynamic> lease) {
+    if (lease['signal'] != null || lease['noise'] != null) {
+      return ConnectionType.wireless;
+    }
+    if (lease['port'] != null ||
+        lease['ifname']?.toString().startsWith('eth') == true) {
+      return ConnectionType.wired;
+    }
+    final hostname = (lease['hostname'] ?? '').toString().toLowerCase();
+    if (hostname.contains('android') ||
+        hostname.contains('iphone') ||
+        hostname.contains('ipad') ||
+        hostname.contains('wireless') ||
+        hostname.contains('wifi')) {
+      return ConnectionType.wireless;
+    }
+    return ConnectionType.unknown;
+  }
+
+  factory Client.fromLease(Map<String, dynamic> lease) {
+    List<String>? ipv6Addresses;
+    final rawV6 = lease['ipv6addrs'] ?? lease['ipv6addr'];
+    if (rawV6 is List) {
+      ipv6Addresses = rawV6
+          .map((e) => e.toString())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    } else if (rawV6 is String && rawV6.isNotEmpty) {
+      ipv6Addresses = rawV6
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    return Client(
+      ipAddress: lease['ipaddr']?.toString() ?? 'N/A',
+      macAddress: lease['macaddr']?.toString() ?? 'N/A',
+      hostname:
+          lease['hostname']?.toString() ?? lease['name']?.toString() ?? '未知设备',
+      vendor: lease['vendor']?.toString(),
+      connectionType: _determineConnectionType(lease),
+      ipv6Addresses: ipv6Addresses,
+      isOnline: lease['online'] is bool ? lease['online'] as bool : null,
+    );
+  }
+
+  String get connectionLabel {
+    if (isOnline == false) return '离线';
+    return switch (connectionType) {
+      ConnectionType.wireless => 'Wi-Fi',
+      ConnectionType.wired => '有线',
+      ConnectionType.unknown => '在线',
+    };
+  }
+}
+
+class NetworkInterface {
+  const NetworkInterface({
+    required this.name,
+    required this.isUp,
+    required this.protocol,
+    required this.uptime,
+    required this.device,
+    this.ipAddress,
+    this.netmask,
+    this.gateway,
+    required this.dnsServers,
+    required this.stats,
+    this.ipv6Addresses,
+  });
+
+  final String name;
+  final bool isUp;
+  final String protocol;
+  final int uptime;
+  final String device;
+  final String? ipAddress;
+  final String? netmask;
+  final String? gateway;
+  final List<String> dnsServers;
+  final Map<String, dynamic> stats;
+  final List<String>? ipv6Addresses;
+
+  factory NetworkInterface.fromJson(Map<String, dynamic> json) {
+    final ipv4List = json['ipv4-address'];
+    Map<String, dynamic>? ipv4;
+    if (ipv4List is List && ipv4List.isNotEmpty && ipv4List.first is Map) {
+      ipv4 = Map<String, dynamic>.from(ipv4List.first as Map);
+    }
+
+    final routeList = json['route'];
+    Map<String, dynamic>? route;
+    if (routeList is List && routeList.isNotEmpty && routeList.first is Map) {
+      route = Map<String, dynamic>.from(routeList.first as Map);
+    }
+
+    String? gatewayIp;
+    final nexthop = route?['nexthop']?.toString();
+    if (nexthop != null && nexthop.isNotEmpty && nexthop != '0.0.0.0') {
+      gatewayIp = nexthop;
+    }
+
+    final dnsList = json['dns-server'];
+    final dnsServers = dnsList is List
+        ? dnsList.map((e) => e.toString()).toList()
+        : const <String>[];
+
+    final statsMap = json['stats'];
+    final stats = statsMap is Map
+        ? Map<String, dynamic>.from(statsMap)
+        : const <String, dynamic>{};
+
+    final ipv6List = json['ipv6-address'];
+    List<String>? ipv6Addresses;
+    if (ipv6List is List && ipv6List.isNotEmpty) {
+      ipv6Addresses = ipv6List
+          .whereType<Map>()
+          .map((e) => e['address']?.toString())
+          .whereType<String>()
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+
+    return NetworkInterface(
+      name: json['interface']?.toString() ?? '未知',
+      isUp: json['up'] == true,
+      protocol: json['proto']?.toString() ?? 'N/A',
+      uptime: (json['uptime'] as num?)?.toInt() ?? 0,
+      device:
+          json['device']?.toString() ?? json['l3_device']?.toString() ?? 'N/A',
+      ipAddress: ipv4?['address']?.toString(),
+      netmask: ipv4?['mask']?.toString(),
+      gateway: gatewayIp,
+      dnsServers: dnsServers,
+      stats: stats,
+      ipv6Addresses: ipv6Addresses,
+    );
+  }
+}
 
 class ILinkProfile {
   const ILinkProfile({
@@ -36,6 +194,7 @@ class ILinkData {
     required this.interfaces,
     required this.transport,
     required this.fetchedAt,
+    this.services = const [],
   });
 
   final Map<String, dynamic> status;
@@ -43,6 +202,7 @@ class ILinkData {
   final List<NetworkInterface> interfaces;
   final String transport;
   final DateTime fetchedAt;
+  final List<Map<String, dynamic>> services;
 
   String get hostname => status['hostname']?.toString() ?? 'iStoreOS';
   String get model => status['model']?.toString() ?? 'OpenWrt';

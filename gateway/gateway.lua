@@ -1,4 +1,4 @@
--- iLink v0.2: fixed, read-only API. No caller-supplied RPC names or commands.
+-- iLink restricted router gateway API. No caller-supplied RPC names or commands.
 local json = require "luci.jsonc"
 local ubus = require "ubus"
 local fs = require "nixio.fs"
@@ -68,16 +68,32 @@ local function call(connection, object, method, arguments)
     arguments = arguments or {}
     arguments.ubus_rpc_session = rpc_session
     local result = connection:call(object, method, arguments)
+    if not result then
+        -- Cached ubus session may have expired on rpcd restart; re-login once.
+        rpc_session = nil
+        local password = read_secret(RPC_PASSWORD_FILE)
+        if password then
+            local login = connection:call("session", "login", {
+                username = "ilink",
+                password = password,
+                timeout = 300
+            })
+            rpc_session = login and login.ubus_rpc_session or nil
+            if rpc_session then
+                rpc_session_at = os.time()
+                arguments.ubus_rpc_session = rpc_session
+                result = connection:call(object, method, arguments)
+            end
+        end
+    end
     if not result then error("internal RPC denied") end
     return result
 end
 
-local function status()
-    local connection = connect()
+local function build_status(connection)
     local board = call(connection, "system", "board")
     local info = call(connection, "system", "info")
     local mounts = call(connection, "luci", "getMountPoints")
-    connection:close()
     return {
         hostname = board.hostname,
         model = board.model,
@@ -91,6 +107,13 @@ local function status()
     }
 end
 
+local function status()
+    local connection = connect()
+    local data = build_status(connection)
+    connection:close()
+    return data
+end
+
 local function ip_to_int(value)
     local a, b, c, d = tostring(value):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
     if not a then return nil end
@@ -100,7 +123,6 @@ end
 local function in_subnet(ip, network, mask)
     local address, base, bits = ip_to_int(ip), ip_to_int(network), ip_to_int(mask)
     if not address or not base or not bits then return false end
-    local shift = 32
     local size = 0
     while size < 32 and bits % 2 == 0 do
         bits = math.floor(bits / 2)
@@ -139,12 +161,10 @@ local function dotted_mask(mask)
         bits % 256)
 end
 
-local function lan_subnet()
-    local connection = connect()
+local function lan_subnet_on(connection)
     local lan = connection:call("network.interface.lan", "status", {
         ubus_rpc_session = rpc_session
     })
-    connection:close()
     local address = lan and lan["ipv4-address"] and lan["ipv4-address"][1]
     if not address then return nil end
     return {
@@ -153,12 +173,10 @@ local function lan_subnet()
     }
 end
 
-local function clients()
-    local subnet = lan_subnet()
+local function build_clients(connection)
+    local subnet = lan_subnet_on(connection)
     local leases = lease_hostnames()
-    local connection = connect()
     local hints = call(connection, "luci-rpc", "getHostHints")
-    connection:close()
     local result, seen = {}, {}
     for mac, hint in pairs(hints) do
         local key = type(mac) == "string" and mac:upper() or nil
@@ -184,12 +202,17 @@ local function clients()
     table.sort(result, function(a, b)
         return (ip_to_int(a.ipaddr) or 0) < (ip_to_int(b.ipaddr) or 0)
     end)
+    return result
+end
+
+local function clients()
+    local connection = connect()
+    local result = build_clients(connection)
+    connection:close()
     return { clients = result }
 end
 
-local function network()
-    local connection = connect()
-    local radios = call(connection, "luci-rpc", "getWirelessDevices")
+local function read_interfaces(connection)
     local interfaces = {}
     for _, name in ipairs({ "lan", "wan", "wan6" }) do
         local value = connection:call("network.interface." .. name, "status", {
@@ -197,6 +220,13 @@ local function network()
         })
         if value then interfaces[#interfaces + 1] = value end
     end
+    return interfaces
+end
+
+local function network()
+    local connection = connect()
+    local radios = call(connection, "luci-rpc", "getWirelessDevices")
+    local interfaces = read_interfaces(connection)
     connection:close()
 
     local wireless = {}
@@ -219,13 +249,30 @@ local function network()
     return { interfaces = interfaces, wireless = wireless }
 end
 
+-- Aggregated overview payload in one ubus connection and one HTTP round trip.
+local function dashboard()
+    local connection = connect()
+    local status_data = build_status(connection)
+    local client_list = build_clients(connection)
+    local interfaces = read_interfaces(connection)
+    connection:close()
+    local ok_svc, svc = pcall(function() return require("systeminfo").services() end)
+    return {
+        status = status_data,
+        clients = client_list,
+        interfaces = interfaces,
+        services = (ok_svc and svc and svc.services) or {}
+    }
+end
+
 local routes = {
     ["/status"] = status,
     ["/v1/status"] = status,
     ["/clients"] = clients,
     ["/v1/clients"] = clients,
     ["/network"] = network,
-    ["/v1/network"] = network
+    ["/v1/network"] = network,
+    ["/v1/dashboard"] = dashboard
 }
 
 local status_text = {
@@ -234,9 +281,9 @@ local status_text = {
     [503] = "Service Unavailable"
 }
 
-local function respond(code, value)
+local function respond(code, value, writer)
     local body = json.stringify(value)
-    local send = type(uhttpd) == "table" and uhttpd.send or io.write
+    local send = writer or (type(uhttpd) == "table" and uhttpd.send) or io.write
     send("Status: " .. code .. " " .. status_text[code] .. "\r\n")
     send("Content-Type: application/json; charset=utf-8\r\n")
     send("Cache-Control: no-store\r\n")
@@ -258,6 +305,7 @@ local module_routes = {
     ["openclash/mode"] = { module = "openclash", action = "mode", method = "POST" },
     ["openclash/service"] = { module = "openclash", action = "service", method = "POST" },
     ["openclash/switch-config"] = { module = "openclash", action = "switch_config", method = "POST" },
+    ["files/storage"] = { module = "files", action = "storage", method = "GET" },
     ["files/list"] = { module = "files", action = "list", method = "POST" },
     ["files/mkdir"] = { module = "files", action = "mkdir", method = "POST" },
     ["files/rename"] = { module = "files", action = "rename", method = "POST" },
@@ -295,14 +343,14 @@ local module_routes = {
     ["system/upgrade-status"] = { module = "systeminfo", action = "upgrade_status", method = "GET" }
 }
 
--- Query lookup for the media stream route.
 local query_value = urlcode.query_value
 
-function handle_request(env)
+function handle_request(env, writer)
     local path = env.PATH_INFO or ""
-    -- Media streaming answers by stream ticket or device token and speaks raw
-    -- bytes, so it bypasses the JSON envelope and the JSON rate limiter.
     if path == "/v1/files/stream" then
+        if env.REQUEST_METHOD ~= "GET" and env.REQUEST_METHOD ~= "HEAD" then
+            return respond(405, { error = "method_not_allowed" }, writer)
+        end
         local query = env.QUERY_STRING or ""
         if query_value(query, "ticket") ~= "" then
             local ok, resolved = pcall(
@@ -312,41 +360,42 @@ function handle_request(env)
             )
             if not ok then
                 audit("stream ticket rejected: " .. tostring(resolved))
-                return respond(401, { error = "unauthorized" })
+                return respond(401, { error = "unauthorized" }, writer)
             end
             env.STREAM_PATH = resolved
+            env.STREAM_TRUSTED_TICKET = true
         elseif not authenticated(env) then
             audit("authentication failed")
-            return respond(401, { error = "unauthorized" })
+            return respond(401, { error = "unauthorized" }, writer)
         else
-            -- Downloads authenticate with the device token, not a ticket.
             local requested = query_value(query, "path")
             if requested == "" then
-                return respond(400, { error = "missing_path" })
+                return respond(400, { error = "missing_path" }, writer)
             end
             env.STREAM_PATH = requested
+            env.STREAM_TRUSTED_TICKET = false
         end
         local ok, err = pcall(require("files").stream_raw, env)
         if not ok then
             audit("stream failed: " .. tostring(err))
-            return respond(503, { error = "unavailable" })
+            return respond(503, { error = "unavailable" }, writer)
         end
         return
     end
     if path == "/v1/files/upload-raw" then
         if env.REQUEST_METHOD ~= "POST" then
-            return respond(405, { error = "method_not_allowed" })
+            return respond(405, { error = "method_not_allowed" }, writer)
         end
         if not authenticated(env) then
             audit("authentication failed")
-            return respond(401, { error = "unauthorized" })
+            return respond(401, { error = "unauthorized" }, writer)
         end
         local ok, data = pcall(require("files").upload_raw, env)
         if not ok then
             audit("upload failed: " .. tostring(data))
-            return respond(503, { error = "unavailable" })
+            return respond(503, { error = "unavailable" }, writer)
         end
-        return respond(200, { apiVersion = 1, data = data })
+        return respond(200, { apiVersion = 1, data = data }, writer)
     end
 
     local handler = routes[path]
@@ -357,35 +406,37 @@ function handle_request(env)
             return require(module.module)[module.action](body)
         end
     end
-    if not handler then return respond(404, { error = "not_found" }) end
+    if not handler then return respond(404, { error = "not_found" }, writer) end
     if module and env.REQUEST_METHOD ~= module.method then
-        return respond(405, { error = "method_not_allowed" })
+        return respond(405, { error = "method_not_allowed" }, writer)
     end
     if not module and env.REQUEST_METHOD ~= "GET" then
-        return respond(405, { error = "method_not_allowed" })
+        return respond(405, { error = "method_not_allowed" }, writer)
     end
     if module and module.method == "POST" then
         local ok, decoded = pcall(json.parse, env.REQUEST_BODY or "{}")
         if not ok or type(decoded) ~= "table" then
-            return respond(400, { error = "invalid_json" })
+            return respond(400, { error = "invalid_json" }, writer)
         end
         body = decoded
     end
 
-    local now = os.time()
-    if now ~= bucket_at then bucket_at, bucket_count = now, 0 end
-    bucket_count = bucket_count + 1
-    if bucket_count > 90 then return respond(429, { error = "rate_limited" }) end
+    if not env.SKIP_RATE_LIMIT then
+        local now = os.time()
+        if now ~= bucket_at then bucket_at, bucket_count = now, 0 end
+        bucket_count = bucket_count + 1
+        if bucket_count > 90 then return respond(429, { error = "rate_limited" }, writer) end
+    end
     if not authenticated(env) then
         audit("authentication failed")
-        return respond(401, { error = "unauthorized" })
+        return respond(401, { error = "unauthorized" }, writer)
     end
 
     local ok, data = pcall(handler)
     if not ok then
         -- Diagnostics go to the system log, never to the caller.
         audit("failed " .. path .. ": " .. tostring(data))
-        return respond(503, { error = "unavailable" })
+        return respond(503, { error = "unavailable" }, writer)
     end
-    return respond(200, { apiVersion = 1, data = data })
+    return respond(200, { apiVersion = 1, data = data }, writer)
 end

@@ -14,6 +14,7 @@ local JOBS = "/tmp/ilink-dl"
 local MAX_URL = 2048
 
 local shell_quote = require("ilink_util").shell_quote
+local job_counter = 0
 
 local function http(port, method, path, body, extra)
     local socket = nixio.connect("127.0.0.1", port)
@@ -84,10 +85,12 @@ local function qb_add(url)
 end
 
 local function job_id()
-    return tostring(os.time()) .. "-" .. tostring(math.random(100000))
+    job_counter = job_counter + 1
+    return tostring(os.time()) .. "-" .. tostring(nixio.getpid()) .. "-" .. tostring(job_counter)
 end
 
 local function start_video(url)
+    if not require("files").mounted_device() then error("storage not mounted") end
     if not fs.stat(YTDLP) then error("yt-dlp is not installed") end
     if fs.stat(VIDEO_DIR, "type") ~= "dir" then fs.mkdirr(VIDEO_DIR) end
     fs.mkdirr(JOBS)
@@ -97,7 +100,6 @@ local function start_video(url)
     local runner = JOBS .. "/" .. id .. ".sh"
     fs.writefile(JOBS .. "/" .. id .. ".meta",
         json.stringify({ url = url, started = os.time() }))
-    -- A fixed runner file keeps the URL out of any shell command line.
     local nl = string.char(10)
     local body = "#!/bin/sh" .. nl
     body = body .. "echo $$ > " .. shell_quote(pid) .. nl
@@ -106,7 +108,6 @@ local function start_video(url)
     body = body .. shell_quote(VIDEO_DIR .. "/%(title).180B.%(ext)s")
     body = body .. " " .. shell_quote(url) .. nl
     fs.writefile(runner, body)
-    -- Detached: the request returns at once and the Telegram bot is untouched.
     sys.call("setsid /bin/sh " .. shell_quote(runner) ..
         " >> " .. shell_quote(log) .. " 2>&1 &")
     return id
@@ -130,6 +131,18 @@ local function last_lines(path, limit)
     return tail
 end
 
+local function classify_video_log(text, started, now)
+    if text:find("has already been downloaded", 1, true) or
+        text:find("100% of", 1, true) then
+        return "done"
+    elseif text:find("ERROR", 1, true) then
+        return "error"
+    elseif now - (tonumber(started) or now) > 7200 then
+        return "stale"
+    end
+    return "running"
+end
+
 local function video_jobs()
     local result = {}
     local handle = io.popen("ls -1t " .. JOBS .. "/*.meta 2>/dev/null | head -12", "r")
@@ -142,15 +155,7 @@ local function video_jobs()
         local log = base .. ".log"
         local lines = last_lines(log, 4)
         local text = table.concat(lines, " ")
-        local status = "running"
-        if text:find("has already been downloaded", 1, true) or
-            text:find("100%% of", 1, true) then
-            status = "done"
-        elseif text:find("ERROR", 1, true) then
-            status = "error"
-        elseif current - (tonumber(meta.started) or current) > 7200 then
-            status = "stale"
-        end
+        local status = classify_video_log(text, meta.started, current)
         result[#result + 1] = {
             id = fs.basename(base),
             url = meta.url,
@@ -222,7 +227,10 @@ function M.remove(body)
     if pid:match("^%d+$") then sys.call("kill " .. pid .. " 2>/dev/null") end
     fs.unlink(JOBS .. "/" .. id .. ".meta")
     fs.unlink(JOBS .. "/" .. id .. ".pid")
+    fs.unlink(JOBS .. "/" .. id .. ".log")
+    fs.unlink(JOBS .. "/" .. id .. ".sh")
     return { removed = true }
 end
 
+M._classify_video_log = classify_video_log
 return M

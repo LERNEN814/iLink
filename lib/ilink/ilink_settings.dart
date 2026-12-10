@@ -1,12 +1,15 @@
-import 'package:flutter/material.dart' show MaterialPageRoute;
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:prism_ui/icons/icons.dart' as icons;
+import 'package:prism_ui/prism_ui.dart' as p;
 import 'package:luci_mobile/ilink/ilink_controller.dart';
+import 'package:luci_mobile/ilink/ilink_glass.dart';
 import 'package:luci_mobile/ilink/ilink_network_rollback.dart';
 import 'package:luci_mobile/ilink/ilink_theme.dart';
 import 'package:luci_mobile/ilink/ilink_widgets.dart';
-import 'package:prism_ui/icons/icons.dart' as icons;
-import 'package:prism_ui/prism_ui.dart' as p;
 
 /// Everything that configures iLink itself, kept away from the tools that act
 /// on the router.
@@ -19,11 +22,49 @@ class ILinkSettingsPage extends ConsumerStatefulWidget {
 
 class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
   bool _confirmClear = false;
+  String _version = '1.1.0';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadVersion());
+  }
+
+  Future<void> _loadVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (mounted && info.version.isNotEmpty) {
+        setState(() => _version = info.version);
+      }
+    } catch (_) {
+      // Tests without platform channel keep the default version string.
+    }
+  }
+
+  void _editConnection() {
+    Navigator.of(context).pop();
+    ref.read(iLinkProvider).startEditing();
+  }
+
+  Future<void> _clearAll() async {
+    Navigator.of(context).pop();
+    await ref.read(iLinkProvider).clear();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(iLinkProvider);
-    final profile = state.profile;
+    final slice = ref.watch(
+      iLinkProvider.select(
+        (s) => (
+          profile: s.profile,
+          transport: s.data?.transport,
+          themeMode: s.themeMode,
+          glassEnabled: s.glassEnabled,
+        ),
+      ),
+    );
+    final controller = ref.read(iLinkProvider);
+    final profile = slice.profile;
     final muted = p.Theme.of(context).colorScheme.onSurfaceVariant;
     return ILinkPage(
       title: '设置',
@@ -36,17 +77,19 @@ class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
               ILinkKeyValue(
                 '局域网',
                 profile?.lanUrl.isNotEmpty == true ? profile!.lanUrl : '未配置',
+                copyable: profile?.lanUrl.isNotEmpty == true,
               ),
               ILinkKeyValue(
                 'DDNSTO',
                 profile?.remoteUrl.isNotEmpty == true
                     ? profile!.remoteUrl
                     : '未配置',
+                copyable: profile?.remoteUrl.isNotEmpty == true,
               ),
-              ILinkKeyValue('传输', state.data?.transport ?? '—'),
+              ILinkKeyValue('传输', slice.transport ?? '—'),
               const SizedBox(height: 12),
               p.OutlinedButton(
-                onPressed: state.startEditing,
+                onPressed: _editConnection,
                 child: const Text('修改连接设置'),
               ),
             ],
@@ -67,8 +110,8 @@ class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
                   ('dark', '深色'),
                   ('system', '跟随'),
                 ],
-                value: state.themeMode,
-                onChanged: (value) => state.setThemeMode(value),
+                value: slice.themeMode,
+                onChanged: controller.setThemeMode,
               ),
               const SizedBox(height: 16),
               Text(
@@ -78,8 +121,8 @@ class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
               const SizedBox(height: 8),
               p.SegmentedControl<bool>(
                 segments: const [(true, '标准'), (false, '关闭')],
-                value: state.glassEnabled,
-                onChanged: (value) => state.setGlass(value),
+                value: slice.glassEnabled,
+                onChanged: controller.setGlass,
               ),
             ],
           ),
@@ -95,10 +138,8 @@ class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
                   style: p.AppTextStyle.footnote.of(context),
                 ),
                 const SizedBox(height: 16),
-                p.FilledButton(
-                  onPressed: state.clear,
-                  child: const Text('确认清除'),
-                ),
+                p.FilledButton(onPressed: _clearAll, child: const Text('确认清除')),
+                const SizedBox(height: 6),
                 p.TextButton(
                   onPressed: () => setState(() => _confirmClear = false),
                   child: const Text('取消'),
@@ -114,7 +155,7 @@ class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 16),
           child: Text(
-            'iLink v0.9.0\n基于 LuCI Mobile 与 Prism UI · GPL-3.0\n固定业务接口 · 最小权限',
+            'iLink v$_version\n基于 LuCI Mobile 与 Prism UI · GPL-3.0\n固定业务接口 · 最小权限',
             textAlign: TextAlign.center,
             style: p.AppTextStyle.caption1.of(context).copyWith(color: muted),
           ),
@@ -127,7 +168,7 @@ class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
 /// Opens the settings page from a page bar action.
 Future<void> openSettings(BuildContext context) => Navigator.of(
   context,
-).push(MaterialPageRoute<void>(builder: (_) => const ILinkSettingsPage()));
+).push(p.CardPageRoute<void>(builder: (_) => const ILinkSettingsPage()));
 
 /// Full-width entry to settings, pinned above the tools list.
 class ILinkSettingsBar extends StatelessWidget {
@@ -139,39 +180,44 @@ class ILinkSettingsBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = p.Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: p.PressSurface(
-        fill: p.SurfaceLevel.card.colorOf(scheme),
-        shape: p.AppShape.all(20),
-        onPressed: onTap,
-        child: Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ILinkSpringPress(
+        onTap: onTap,
+        child: ILinkCard(
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          radius: 20,
           child: Row(
             children: [
               icons.GlyphIcon(
                 ILinkGlyphs.settings,
                 size: 20,
-                color: scheme.onSurfaceVariant,
+                color: scheme.primary,
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   '设置',
-                  style: p.AppTextStyle.subheadline.of(context),
+                  style: p.AppTextStyle.subheadline.of(
+                    context,
+                    emphasized: true,
+                  ),
                 ),
               ),
-              Text(
-                '连接 · 外观 · 网络回滚',
-                style: p.AppTextStyle.caption1
-                    .of(context)
-                    .copyWith(color: scheme.onSurfaceVariant),
+              Flexible(
+                child: Text(
+                  '连接 · 外观 · 网络回滚',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: p.AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(color: scheme.onSurfaceVariant),
+                ),
               ),
               const SizedBox(width: 6),
-              Text(
-                '›',
-                style: p.AppTextStyle.subheadline
-                    .of(context)
-                    .copyWith(color: scheme.onSurfaceVariant),
+              icons.GlyphIcon(
+                ILinkGlyphs.chevronForward,
+                size: 16,
+                color: scheme.onSurfaceVariant,
               ),
             ],
           ),

@@ -213,7 +213,7 @@ void main() {
     await tester.tap(find.text('下载'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('下载完成'), findsOneWidget);
+    expect(find.textContaining('下载完成'), findsOneWidget);
     expect(find.textContaining('Download/idownload'), findsOneWidget);
     // No row keeps spinning after the transfer finished.
     expect(find.byType(p.ActivityIndicator), findsNothing);

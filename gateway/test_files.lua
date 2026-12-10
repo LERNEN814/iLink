@@ -50,6 +50,9 @@ package.preload["nixio.fs"] = function()
         end,
         unlink = function(path) tree[path] = nil; return true end,
         readfile = function(path)
+            if path == "/proc/mounts" then
+                return "/dev/sda1 /mnt/data_sdb1 ext4 rw 0 0\n"
+            end
             return tree[path] and tree[path].content or nil
         end,
         writefile = function(path, data)
@@ -64,14 +67,14 @@ local decode_mode = false
 package.preload["luci.sys"] = function()
     return { exec = function(command)
         assert(command:find("^/usr/bin/openssl base64"), "unexpected tool: " .. command)
-        local target = command:match("%-out '([^']+)'")
-        assert(target, "missing output path")
         decode_mode = command:find(" -d ", 1, true) ~= nil
-        -- Emulate the tool: encode writes base64, decode writes the payload.
-        tree[target] = decode_mode
-            and { type = "reg", size = 5, content = "hello" }
-            or { type = "reg", size = 8, content = "aGVsbG8=" }
-        return ""
+        if decode_mode then
+            local target = command:match("%-out '([^']+)'")
+            assert(target, "missing output path")
+            tree[target] = { type = "reg", size = 5, content = "hello" }
+            return ""
+        end
+        return "aGVsbG8="
     end }
 end
 
@@ -120,5 +123,24 @@ package.loaded["luci.sys"].exec = function(command)
     return ""
 end
 assert(decode_mode, "upload must use the decoder")
+
+-- Security: device-token stream_raw without STREAM_TRUSTED_TICKET must reject absolute paths.
+assert(not pcall(files.stream_raw, {
+    STREAM_PATH = "/etc/ilink/uhttpd.key",
+    STREAM_TRUSTED_TICKET = false
+}), "arbitrary absolute path without ticket must be rejected")
+
+-- Storage check & unmounted guard (v1.0.1).
+package.loaded["nixio.fs"].statvfs = function()
+    return { frsize = 4096, blocks = 1000, bfree = 500 }
+end
+assert(files.storage().mounted == true)
+local orig_readfile = package.loaded["nixio.fs"].readfile
+package.loaded["nixio.fs"].readfile = function(path)
+    if path == "/proc/mounts" then return "rootfs / overlay rw 0 0\n" end
+    return orig_readfile(path)
+end
+assert(files.storage().mounted == false)
+assert(not pcall(files.list, { path = "" }), "unmounted storage must refuse listing")
 
 print("File path isolation, copy/move, upload, preview tests: OK")

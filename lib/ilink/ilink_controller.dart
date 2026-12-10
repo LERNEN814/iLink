@@ -24,6 +24,9 @@ class ILinkController extends ChangeNotifier {
   final ILinkGatewayClient _client;
   ILinkGatewayClient get client => _client;
 
+  final ValueNotifier<int> activeTab = ValueNotifier<int>(0);
+  int _generation = 0;
+
   // Page data outlives the page: switching tabs must not refetch everything.
   OpenClashData? openClash;
   DateTime? openClashAt;
@@ -59,24 +62,38 @@ class ILinkController extends ChangeNotifier {
   bool refreshing = false;
   bool editing = false;
   String? error;
+
+  /// Theme index: 0 = system, 1 = light, 2 = dark.
   int themeIndex = 0;
   bool glassEnabled = true;
+
+  @override
+  void dispose() {
+    activeTab.dispose();
+    _client.dispose();
+    super.dispose();
+  }
 
   Future<void> initialize() async {
     try {
       themeIndex =
           int.tryParse(await _storage.read(key: _themeKey) ?? '0') ?? 0;
+      if (themeIndex < 0 || themeIndex > 2) themeIndex = 0;
       glassEnabled = await _storage.read(key: _glassKey) != 'false';
       final raw = await _storage.read(key: _profileKey);
-      if (raw != null) profile = ILinkProfile.fromJson(jsonDecode(raw));
+      if (raw != null) {
+        final loaded = ILinkProfile.fromJson(
+          Map<String, dynamic>.from(jsonDecode(raw) as Map),
+        );
+        profile = loaded;
+        _client.configure(loaded);
+      }
     } catch (exception) {
       error = exception.toString();
     } finally {
       initialized = true;
       notifyListeners();
     }
-    // Load in the background so the shell appears immediately.
-    // Non-silent so the shell shows a spinner instead of a stale error state.
     if (profile != null) unawaited(refresh());
   }
 
@@ -84,8 +101,11 @@ class ILinkController extends ChangeNotifier {
     loading = true;
     error = null;
     notifyListeners();
+    final gen = _generation;
     try {
-      final result = await _client.load(value);
+      _client.resetTransportPreference();
+      final result = await _client.testAndLoad(value);
+      if (gen != _generation) return false;
       await _storage.write(key: _profileKey, value: jsonEncode(value.toJson()));
       profile = value;
       data = result;
@@ -100,19 +120,27 @@ class ILinkController extends ChangeNotifier {
     }
   }
 
-  Future<void> refresh({bool silent = false}) async {
+  Future<void> refresh({
+    bool silent = false,
+    bool resetTransport = false,
+  }) async {
     final current = profile;
     if (current == null || refreshing) return;
+    final gen = _generation;
     refreshing = true;
+    if (resetTransport) _client.resetTransportPreference();
     if (!silent) {
       loading = true;
       error = null;
     }
     notifyListeners();
     try {
-      data = await _client.load(current);
+      final loaded = await _client.load(current);
+      if (gen != _generation) return;
+      data = loaded;
       error = null;
     } catch (exception) {
+      if (gen != _generation) return;
       error = exception.toString();
     } finally {
       refreshing = false;
@@ -134,7 +162,9 @@ class ILinkController extends ChangeNotifier {
   }
 
   Future<void> clear() async {
+    _generation++;
     await _storage.delete(key: _profileKey);
+    _client.clear();
     profile = null;
     data = null;
     openClash = null;
@@ -145,20 +175,21 @@ class ILinkController extends ChangeNotifier {
     quotaAt = null;
     error = null;
     editing = false;
+    loading = false;
+    refreshing = false;
     notifyListeners();
   }
 
-  /// Index into the theme cycle: 0 light, 1 dark, 2 follow system.
   String get themeMode => switch (themeIndex) {
-    1 => 'dark',
-    2 => 'system',
-    _ => 'light',
+    1 => 'light',
+    2 => 'dark',
+    _ => 'system',
   };
 
   Future<void> setThemeMode(String mode) async {
     themeIndex = switch (mode) {
-      'dark' => 1,
-      'system' => 2,
+      'light' => 1,
+      'dark' => 2,
       _ => 0,
     };
     await _storage.write(key: _themeKey, value: '$themeIndex');

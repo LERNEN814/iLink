@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:luci_mobile/ilink/ilink_api.dart';
 import 'package:luci_mobile/ilink/ilink_controller.dart';
 import 'package:luci_mobile/ilink/ilink_feature_api.dart';
+import 'package:luci_mobile/ilink/ilink_glass.dart';
 import 'package:luci_mobile/ilink/ilink_widgets.dart';
 import 'package:prism_ui/prism_ui.dart' as p;
 
@@ -24,6 +27,8 @@ class _ILinkNetworkRollbackCardState
   String? _error;
   String? _pendingRestore;
   int _window = 120;
+  int _remaining = 0;
+  Timer? _countdown;
 
   SystemInfoService get _service =>
       SystemInfoService(ref.read(iLinkProvider).client);
@@ -31,7 +36,33 @@ class _ILinkNetworkRollbackCardState
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _countdown?.cancel();
+    super.dispose();
+  }
+
+  void _startCountdown() {
+    _countdown?.cancel();
+    _remaining = _window;
+    _countdown = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        if (_remaining > 1) {
+          _remaining--;
+        } else {
+          _remaining = 0;
+          _pendingRestore = null;
+          timer.cancel();
+        }
+      });
+    });
   }
 
   Future<void> _load() async {
@@ -56,6 +87,7 @@ class _ILinkNetworkRollbackCardState
     try {
       await _service.networkSnapshot();
       await _load();
+      if (mounted) showILinkToast(context, '已创建网络配置快照', isSuccess: true);
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -86,17 +118,28 @@ class _ILinkNetworkRollbackCardState
         ),
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
     setState(() => _loading = true);
     try {
       await _service.networkRestore(name);
       if (!mounted) return;
-      setState(() => _pendingRestore = name);
+      setState(() {
+        _pendingRestore = name;
+        _error = null;
+      });
+      _startCountdown();
     } on ILinkApiException catch (error) {
-      // A timeout here is expected when the link drops; the watchdog still runs.
-      if (mounted) setState(() => _pendingRestore = name);
-      if (!error.isAuthentication && mounted) {
-        setState(() => _error = null);
+      if (!mounted) return;
+      // Only a network drop/timeout (statusCode == null) indicates the reload
+      // cut the phone's connection while the watchdog is running.
+      if (error.statusCode == null) {
+        setState(() {
+          _pendingRestore = name;
+          _error = null;
+        });
+        _startCountdown();
+      } else {
+        setState(() => _error = error.message);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -106,7 +149,14 @@ class _ILinkNetworkRollbackCardState
   Future<void> _confirm() async {
     try {
       await _service.networkConfirm();
-      if (mounted) setState(() => _pendingRestore = null);
+      if (!mounted) return;
+      _countdown?.cancel();
+      setState(() {
+        _pendingRestore = null;
+        _remaining = 0;
+        _error = null;
+      });
+      showILinkToast(context, '已确认保持当前网络配置', isSuccess: true);
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     }
@@ -118,7 +168,8 @@ class _ILinkNetworkRollbackCardState
 
   @override
   Widget build(BuildContext context) {
-    final muted = p.Theme.of(context).colorScheme.onSurfaceVariant;
+    final scheme = p.Theme.of(context).colorScheme;
+    final muted = scheme.onSurfaceVariant;
     return ILinkCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -130,11 +181,14 @@ class _ILinkNetworkRollbackCardState
           if (_pendingRestore != null) ...[
             const SizedBox(height: 12),
             Text(
-              '已恢复 $_pendingRestore。确认网络正常后点「保持」，'
-              '否则 $_window 秒后自动回滚。',
+              '已恢复 $_pendingRestore。请在 $_remaining 秒内确认网络正常后点「保持」，'
+              '超时将自动回滚。',
               style: p.AppTextStyle.caption1
                   .of(context)
-                  .copyWith(color: p.Theme.of(context).colorScheme.error),
+                  .copyWith(
+                    color: scheme.error,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
             ),
             const SizedBox(height: 8),
             p.FilledButton(onPressed: _confirm, child: const Text('保持当前配置')),
@@ -147,7 +201,7 @@ class _ILinkNetworkRollbackCardState
                 _error!,
                 style: p.AppTextStyle.caption1
                     .of(context)
-                    .copyWith(color: p.Theme.of(context).colorScheme.error),
+                    .copyWith(color: scheme.error),
               ),
             ),
           if (_backups.isEmpty)
@@ -157,14 +211,23 @@ class _ILinkNetworkRollbackCardState
             )
           else
             for (final backup in _backups)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
+              ILinkInsetRow(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
                 child: Row(
                   children: [
                     Expanded(
                       child: Text(
                         _format(backup.modified),
-                        style: p.AppTextStyle.subheadline.of(context),
+                        style: p.AppTextStyle.subheadline
+                            .of(context)
+                            .copyWith(
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                       ),
                     ),
                     p.TextButton(

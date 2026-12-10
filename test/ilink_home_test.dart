@@ -7,8 +7,6 @@ import 'package:luci_mobile/ilink/ilink_home.dart';
 import 'package:luci_mobile/ilink/ilink_l10n.dart';
 import 'package:luci_mobile/ilink/ilink_models.dart';
 import 'package:luci_mobile/ilink/ilink_theme.dart';
-import 'package:luci_mobile/models/client.dart';
-import 'package:luci_mobile/models/interface.dart';
 
 void main() {
   testWidgets('all four iLink tabs render real gateway-shaped data', (

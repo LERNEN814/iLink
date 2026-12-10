@@ -1,6 +1,5 @@
 -- Restricted file operations: canonical paths only, no path or symlink escape.
 local fs = require "nixio.fs"
-local sys = require "luci.sys"
 local util = require "ilink_util"
 local urlcode = require "urlcode"
 local M = {}
@@ -10,15 +9,54 @@ local MAX_READ = 32 * 1024 * 1024
 local MAX_PREVIEW_TEXT = 256 * 1024
 local MAX_PREVIEW_IMAGE = 8 * 1024 * 1024
 
--- Streaming: raw bytes with Range support for the built-in media player and
--- uncapped downloads. Tickets keep long-lived device credentials out of the
--- player process.
 local TICKET_DIR = "/tmp/ilink-stream-tickets"
 local TICKET_TTL = 900
 local STREAM_CHUNK = 65536
 local mime_of = util.mime_of
 
+-- Which device is mounted at ROOT right now. A detached disk leaves the bare
+-- mountpoint on the root filesystem, whose leftover files must never be
+-- listed or modified: they live on the small overlay flash.
+local function mounted_device()
+    for line in (fs.readfile("/proc/mounts") or ""):gmatch("[^%c]+") do
+        local device, target = line:match("^(%S+)%s+(%S+)")
+        if target == ROOT then return device end
+    end
+    return nil
+end
+
+M.mounted_device = mounted_device
+
+function M.storage()
+    local device = mounted_device()
+    if not device then
+        return { mounted = false, root = ROOT }
+    end
+    local stat = fs.statvfs(ROOT)
+    local block = stat and stat.frsize or 0
+    return {
+        mounted = true,
+        root = ROOT,
+        device = device,
+        total = stat and stat.blocks * block or 0,
+        available = stat and stat.bfree * block or 0
+    }
+end
+
+local function verify_within_root(path)
+    if not mounted_device() then error("storage not mounted") end
+    if fs.readlink(path) then error("symbolic links are not supported") end
+    local real = fs.realpath(path)
+    if not real then error("path not found") end
+    if real ~= ROOT and real:sub(1, #ROOT + 1) ~= ROOT .. "/" then
+        error("path outside shared directory")
+    end
+    if fs.readlink(real) then error("symbolic links are not supported") end
+    return real
+end
+
 local function canonical(relative, must_exist)
+    if not mounted_device() then error("storage not mounted") end
     if type(relative) ~= "string" or #relative > 1024 or relative:find("%z") or
         relative:find("[\r\n]") or relative:find("\\") or relative:find("%.%.") or
         relative:find("^/") or relative:find("/$") then
@@ -75,10 +113,8 @@ function M.list(body)
 end
 
 local valid_name = util.valid_name
-local shell_quote = util.shell_quote
 local encode_file = util.encode_file
 local decode_to = util.decode_to
-local temp_path = function(suffix) return util.temp_path("file", suffix) end
 
 function M.mkdir(body)
     local parent = canonical(body.path or "")
@@ -117,7 +153,6 @@ function M.download(body)
     local source = canonical(body.path)
     local stat = fs.stat(source)
     if stat.type ~= "reg" or stat.size > MAX_READ then error("file too large or unsupported") end
-    -- Fixed executable and canonical, quoted path; never a caller-supplied command.
     local encoded = encode_file(source)
     if encoded == "" and stat.size > 0 then error("read failed") end
     return { name = fs.basename(source), size = stat.size, base64 = encoded }
@@ -136,7 +171,7 @@ function M.stream_ticket(body)
         local meta = fs.stat(path)
         if meta and now - (meta.mtime or 0) > TICKET_TTL then fs.unlink(path) end
     end
-    local handle = io.popen("cat /proc/sys/kernel/random/uuid 2>/dev/null")
+    local handle = io.open("/proc/sys/kernel/random/uuid", "r")
     local ticket = handle and (handle:read("*l") or "") or ""
     if handle then handle:close() end
     ticket = ticket:gsub("%-", "")
@@ -147,8 +182,6 @@ function M.stream_ticket(body)
     return { ticket = ticket, expires = now + TICKET_TTL }
 end
 
--- Confirms a ticket still matches the requested path; the dispatcher has
--- already verified the caller by ticket or device token.
 function M.stream_path(ticket, requested)
     if type(ticket) ~= "string" or not ticket:match("^%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x$") then
         error("invalid ticket")
@@ -163,20 +196,17 @@ function M.stream_path(ticket, requested)
     end
     local source = stored:gsub("%s+$", "")
     if requested ~= "" and requested ~= source then error("ticket path mismatch") end
-    return source
+    return verify_within_root(source)
 end
 
 -- Raw byte response with HTTP Range support; binary-safe chunked io.
--- Control characters come from string.char so shell heredocs can never
--- corrupt the escapes again.
 function M.stream_raw(env)
-    local send = type(uhttpd) == "table" and uhttpd.send or io.write
+    local send = env.SEND or (type(uhttpd) == "table" and uhttpd.send) or io.write
     local raw_path = env.STREAM_PATH or ""
     local source
-    if raw_path:sub(1, 1) == "/" then
-        -- Absolute form only arrives from a validated stream ticket, which
-        -- stores canonical paths; still refuse traversal characters. Plain
-        -- finds only: NUL inside a Lua pattern breaks the parser.
+    -- Only pre-validated stream tickets may pass an absolute canonical path.
+    -- Device-token downloads MUST go through `canonical()` to enforce ROOT isolation.
+    if env.STREAM_TRUSTED_TICKET == true then
         local clean = true
         for i = 1, #raw_path do
             local byte = raw_path:byte(i)
@@ -188,7 +218,7 @@ function M.stream_raw(env)
         if not clean or raw_path:find("..", 1, true) then
             error("invalid path")
         end
-        source = raw_path
+        source = verify_within_root(raw_path)
     else
         source = canonical(raw_path)
     end
@@ -231,70 +261,67 @@ function M.stream_raw(env)
     while remaining > 0 do
         local chunk = input:read(math.min(STREAM_CHUNK, remaining))
         if not chunk or #chunk == 0 then break end
-        send(chunk)
+        if send(chunk) == false then break end
         remaining = remaining - #chunk
     end
     input:close()
 end
 
--- Streams stdin (the request body) into the shared directory. The dispatcher
--- has already authorised the caller; the name is validated the same way as
--- the base64 upload path.
+-- Streams request body directly to a hidden staging file on the target disk
+-- (never `/tmp` RAM) and atomically renames on completion.
 function M.upload_raw(env)
     local query = env.QUERY_STRING or ""
-    local function value(key)
-        for pair in query:gmatch("[^&]+") do
-            local name, raw = pair:match("^([^=]*)=(.*)$")
-            if name == key then
-                return (raw or ""):gsub("%+", " "):gsub("%%(%x%x)", function(hex)
-                    return string.char(tonumber(hex, 16))
-                end)
-            end
-        end
-        return ""
-    end
-    local directory = value("path")
-    local name = value("name")
+    local directory = urlcode.query_value(query, "path")
+    local name = urlcode.query_value(query, "name")
+    local overwrite = urlcode.query_value(query, "overwrite") == "1"
     if not valid_name(name) then error("invalid name") end
     local target_dir = canonical(directory)
     if fs.stat(target_dir).type ~= "dir" then error("not a directory") end
     local target = target_dir .. "/" .. name
-    if fs.stat(target) or fs.readlink(target) then error("already exists") end
-    local staged = temp_path(".part")
+    if fs.readlink(target) then error("symbolic links are not supported") end
+    if fs.stat(target) and not overwrite then error("already exists") end
+
+    local ok_nixio, nixio = pcall(require, "nixio")
+    local pid = ok_nixio and nixio.getpid and nixio.getpid() or 0
+    local staged = target_dir .. "/.ilink-upload-" .. tostring(pid) .. "-" .. tostring(os.time()) .. ".part"
     local output = io.open(staged, "wb")
     if not output then error("cannot stage upload") end
+
     local limit = 512 * 1024 * 1024
+    local statvfs = fs.statvfs and fs.statvfs(target_dir)
+    if statvfs and statvfs.frsize and statvfs.bavail then
+        local free_bytes = statvfs.frsize * statvfs.bavail
+        if free_bytes < 1024 * 1024 then
+            output:close()
+            fs.unlink(staged)
+            error("insufficient storage space")
+        end
+    end
+
+    local read_chunk = env.READ_CHUNK or function(n) return io.read(n) end
     local total = 0
     while true do
-        local chunk = io.read(65536)
-        if not chunk then break end
+        local chunk = read_chunk(65536)
+        if not chunk or #chunk == 0 then break end
         total = total + #chunk
         if total > limit then
             output:close()
             fs.unlink(staged)
             error("upload too large")
         end
-        output:write(chunk)
+        local ok, werr = output:write(chunk)
+        if not ok then
+            output:close()
+            fs.unlink(staged)
+            error("write failed: " .. tostring(werr))
+        end
     end
     output:close()
-    -- /tmp is a different filesystem from the shared disk, so rename() fails;
-    -- copy in 1 MB blocks so a large upload never lands in memory whole.
-    local input = io.open(staged, "rb")
-    local destination = io.open(target, "wb")
-    if not input or not destination then
-        if input then input:close() end
-        if destination then destination:close() end
+    if overwrite and fs.stat(target) then fs.unlink(target) end
+    if not fs.rename(staged, target) then
         fs.unlink(staged)
         error("cannot store upload")
     end
-    while true do
-        local block = input:read(1024 * 1024)
-        if not block then break end
-        destination:write(block)
-    end
-    input:close()
-    destination:close()
-    fs.unlink(staged)
     return { name = name, size = total }
 end
 

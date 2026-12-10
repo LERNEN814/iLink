@@ -10,7 +10,6 @@ local nixio = require "nixio"
 local CONFIG_DIR = "/etc/openclash/config"
 local SERVICE = "/etc/init.d/openclash"
 local UPGRADE_SCRIPT = "/usr/libexec/ilink-upgrade.sh"
-local EXEC_SCRIPT = "/tmp/ilink-exec.sh"
 
 local function quote(value)
     return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
@@ -40,7 +39,7 @@ end
 local function subscription_url(name)
     if type(name) ~= "string" or not name:match("^[%w_%-]+$") then return nil end
     local raw = fs.readfile("/etc/config/openclash") or ""
-    local current, pending
+    local pending
     for line in raw:gmatch("[^%c]+") do
         if line:match("^config%s+config_subscribe") then
             pending = { name = nil, address = nil }
@@ -67,7 +66,7 @@ local function subscription_info(name)
     if not url or not url:match("^https?://") then
         return reply({ error = "subscription not found" })
     end
-    local header = "/tmp/ilink-sub-" .. tostring(os.time() % 100000) .. ".hdr"
+    local header = "/tmp/ilink-sub-" .. tostring(nixio.getpid()) .. "-" .. tostring(os.time()) .. ".hdr"
     sys.exec("/usr/bin/curl -sS -m 25 -A 'clash-verge/v2.4.5' -D " ..
         quote(header) .. " -o /dev/null " .. quote(url))
     local raw = fs.readfile(header) or ""
@@ -81,8 +80,7 @@ local function subscription_info(name)
     return reply(result)
 end
 
--- Packages iStoreOS pins with `Status: ... hold` never upgrade via opkg, so a
--- one-click upgrade would report them as pending forever.
+-- Packages iStoreOS pins with `Status: ... hold` never upgrade via opkg.
 local function held_packages()
     local held, current = {}, "?"
     for line in (fs.readfile("/usr/lib/opkg/status") or ""):gmatch("[^%c]+") do
@@ -96,19 +94,22 @@ local function held_packages()
     return held
 end
 
-local function upgradable()
+local function upgradable_summary()
     local held = held_packages()
     local names = {}
+    local pinned = 0
     for line in (capture("/bin/opkg list-upgradable 2>/dev/null")):gmatch("[^%c]+") do
         local name = line:match("^(%S+)%s+%-")
-        if name and name:match("^[%w%.%+_%-]+$") and name ~= "Multiple"
-            and not held[name] then
-            names[#names + 1] = name
+        if name and name:match("^[%w%.%+_%-]+$") and name ~= "Multiple" then
+            if held[name] then
+                pinned = pinned + 1
+            elseif #names < 200 then
+                names[#names + 1] = name
+            end
         end
-        if #names > 200 then break end
     end
     table.sort(names)
-    return names
+    return names, pinned
 end
 
 local function traffic()
@@ -135,13 +136,19 @@ local function traffic()
     })
 end
 
--- Ported from FlClash's ip_quality lookup: the exit address is read through the
--- proxy, then public databases are asked about that address. Wave/hedge racing
--- is dropped because one request per source is enough at human pacing.
 local function json_curl(url, extra)
-    local out = capture("/usr/bin/curl -sS -m 8 " .. (extra or "") .. " " .. quote(url))
+    local out = capture("/usr/bin/curl -sS -m 6 " .. (extra or "") .. " " .. quote(url))
     if out == "" then return nil end
     local ok, parsed = pcall(json.parse, out)
+    if not ok or type(parsed) ~= "table" then return nil end
+    return parsed
+end
+
+local function parse_json_file(path)
+    local raw = fs.readfile(path)
+    fs.unlink(path)
+    if not raw or raw == "" then return nil end
+    local ok, parsed = pcall(json.parse, raw)
     if not ok or type(parsed) ~= "table" then return nil end
     return parsed
 end
@@ -163,6 +170,8 @@ local function declared_type(value)
     return nil
 end
 
+local IPCHECK_CACHE = "/tmp/ilink-ipcheck-cache.json"
+
 local function ip_check()
     local port = capture("uci -q get openclash.config.http_port"):gsub("%s+$", "")
     if port == "" then port = "7890" end
@@ -173,8 +182,34 @@ local function ip_check()
         return reply({ error = "proxy unreachable" })
     end
     local ip = exit_info.ip
-    local details = json_curl("https://api.ipapi.is/?q=" .. ip)
-    local risk = json_curl("https://api.ipquery.io/" .. ip .. "?format=json")
+    if not ip:match("^[%da-fA-F%.:]+$") or #ip > 64 then
+        return reply({ error = "invalid exit ip" })
+    end
+
+    local now = os.time()
+    local cached_raw = fs.readfile(IPCHECK_CACHE)
+    if cached_raw then
+        local ok_c, cached = pcall(json.parse, cached_raw)
+        if ok_c and type(cached) == "table" and cached.ip == ip and
+            cached.cachedAt and (now - cached.cachedAt) < 45 then
+            cached.cachedAt = nil
+            return reply(cached)
+        end
+    end
+
+    local pid = tostring(nixio.getpid())
+    local f_details = "/tmp/ilink-ipapi-" .. pid .. ".json"
+    local f_risk = "/tmp/ilink-ipquery-" .. pid .. ".json"
+    local url_details = "https://api.ipapi.is/?q=" .. ip
+    local url_risk = "https://api.ipquery.io/" .. ip .. "?format=json"
+    sys.call(
+        "/usr/bin/curl -sS -m 6 " .. quote(url_details) .. " -o " .. quote(f_details) .. " &" ..
+        " /usr/bin/curl -sS -m 6 " .. quote(url_risk) .. " -o " .. quote(f_risk) .. " &" ..
+        " wait"
+    )
+    local details = parse_json_file(f_details)
+    local risk = parse_json_file(f_risk)
+
     local is_datacenter, is_mobile, is_proxy, is_vpn, is_tor, is_abuser =
         false, false, false, false, false, false
     if details then
@@ -203,7 +238,7 @@ local function ip_check()
     local organization = (type(company) == "table" and company.name)
         or exit_info.aso or (type(details) == "table" and details.asn and details.asn.org)
         or nil
-    return reply({
+    local payload = {
         ip = ip,
         type = kind,
         organization = organization,
@@ -216,26 +251,33 @@ local function ip_check()
         isTor = is_tor,
         isAbuser = is_abuser,
         source = details and "ipapi.is" or (risk and "ipquery.io" or "ident.me")
-    })
+    }
+    payload.cachedAt = now
+    fs.writefile(IPCHECK_CACHE, json.stringify(payload))
+    payload.cachedAt = nil
+    return reply(payload)
 end
 
 local function run_command(command)
     if type(command) ~= "string" or command == "" or #command > 4000 then
         return reply({ error = "invalid command" })
     end
+    local pid = tostring(nixio.getpid())
+    local stamp = tostring(os.time())
+    local script_path = "/tmp/ilink-exec-" .. pid .. "-" .. stamp .. ".sh"
+    local capture_path = "/tmp/ilink-exec-" .. pid .. "-" .. stamp .. ".out"
     local line = string.char(10)
-    fs.writefile(EXEC_SCRIPT, "#!/bin/sh" .. line .. command .. line)
-    -- Cap the capture: an unbounded `cat` would otherwise travel through
-    -- JSON, the CGI stdout pipe and the phone's UI in one piece.
+    fs.writefile(script_path, "#!/bin/sh" .. line .. command .. line)
     local limit = 65536
-    local capture_path = "/tmp/ilink-exec.out"
     local handle = io.popen(
-        "timeout 30 /bin/sh " .. EXEC_SCRIPT .. " >" .. capture_path .. " 2>&1; echo __ILINK_EXIT:$?"
+        "( ulimit -f 130 2>/dev/null; exec timeout 30 /bin/sh " .. quote(script_path) ..
+        " ) >" .. quote(capture_path) .. " 2>&1; echo __ILINK_EXIT:$?"
     )
     local marker = handle and handle:read("*a") or ""
     if handle then handle:close() end
     local code = tonumber(marker:match("__ILINK_EXIT:(%d+)")) or 1
     local output = fs.readfile(capture_path) or ""
+    fs.unlink(script_path)
     fs.unlink(capture_path)
     local truncated = #output > limit
     if truncated then
@@ -268,7 +310,9 @@ local function net_snapshot()
     -- Keep the last five snapshots only.
     local names = {}
     for entry in fs.dir(NET_BACKUP_DIR) do
-        if entry:match("^network%-%d") then names[#names + 1] = entry end
+        if entry:match("^network%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d$") then
+            names[#names + 1] = entry
+        end
     end
     table.sort(names)
     while #names > 5 do
@@ -277,21 +321,28 @@ local function net_snapshot()
     return name
 end
 
+local function build_watchdog_cmd(window, flag_path, rollback_src, config_path)
+    return string.format(
+        "( sleep %d; if [ ! -f %s ]; then cp %s %s && /etc/init.d/network reload; fi ) >/dev/null 2>&1 &",
+        window, quote(flag_path), quote(rollback_src), quote(config_path)
+    )
+end
+
 local function net_restore(stamp)
-    if type(stamp) ~= "string" or not stamp:match("^network%-%d%d%d%d") then
+    if type(stamp) ~= "string" or not stamp:match("^network%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d$") then
         return reply({ error = "invalid snapshot" })
     end
     local source = NET_BACKUP_DIR .. "/" .. stamp
     local content = fs.readfile(source)
     if not content then return reply({ error = "snapshot not found" }) end
-    -- Keep the rollback target so the watchdog can undo this restore.
-    net_snapshot()
+    -- Snapshot current working config before overwriting so watchdog rolls back to IT,
+    -- not to the target snapshot being tested.
+    local previous = net_snapshot()
+    if not previous then return reply({ error = "cannot snapshot current network" }) end
+    local rollback_src = NET_BACKUP_DIR .. "/" .. previous
     fs.writefile(NET_CONFIG, content)
     fs.unlink(NET_FLAG)
-    sys.call(string.format(
-        "( sleep %d; [ -f %s ] || cp %s %s && /etc/init.d/network reload ) >/dev/null 2>&1 &",
-        NET_WINDOW, NET_FLAG, quote(source), NET_CONFIG
-    ))
+    sys.call(build_watchdog_cmd(NET_WINDOW, NET_FLAG, rollback_src, NET_CONFIG))
     sys.call("/etc/init.d/network reload")
     return reply({ restored = stamp, window = NET_WINDOW })
 end
@@ -319,10 +370,14 @@ end
 local function upgrade_status()
     local log = fs.readfile("/tmp/ilink-upgrade.log") or ""
     local state = "running"
-    if log:find("DONE", 1, true) then
+    if log:find("ILINK_STATUS:ERROR", 1, true) then
+        state = "error"
+    elseif log:find("ILINK_STATUS:DONE", 1, true) then
         state = "done"
     elseif log:find("ERROR", 1, true) then
         state = "error"
+    elseif log:find("DONE", 1, true) then
+        state = "done"
     elseif log == "" then
         state = "idle"
     end
@@ -361,9 +416,12 @@ local function call(method)
     end
 
     if method == "network-backups" then
+        if not fs.stat(NET_BACKUP_DIR) then
+            return reply({ backups = {}, window = NET_WINDOW })
+        end
         local names = {}
         for entry in fs.dir(NET_BACKUP_DIR) do
-            if entry:match("^network%-%d") then
+            if entry:match("^network%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d$") then
                 local meta = fs.stat(NET_BACKUP_DIR .. "/" .. entry)
                 names[#names + 1] = { name = entry, modified = meta and meta.mtime or 0 }
             end
@@ -380,13 +438,7 @@ local function call(method)
     end
 
     if method == "updates" then
-        local names = upgradable()
-        local held = held_packages()
-        local pinned = 0
-        for line in (capture("/bin/opkg list-upgradable 2>/dev/null")):gmatch("[^%c]+") do
-            local name = line:match("^(%S+)%s+%-")
-            if name and held[name] then pinned = pinned + 1 end
-        end
+        local names, pinned = upgradable_summary()
         return reply({ count = #names, packages = names, pinned = pinned })
     end
 
@@ -426,6 +478,10 @@ if arg[1] == "list" then
     })
 elseif arg[1] == "call" then
     call(arg[2])
+elseif arg[1] == "--test-exports" then
+    return {
+        build_watchdog_cmd = build_watchdog_cmd,
+    }
 else
     reply({ error = "usage: list|call <method>" })
 end

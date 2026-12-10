@@ -23,7 +23,7 @@ class _ILinkSetupState extends ConsumerState<ILinkSetup> {
   void initState() {
     super.initState();
     final profile = ref.read(iLinkProvider).profile;
-    _remote = TextEditingController(text: profile?.remoteUrl ?? 'https://');
+    _remote = TextEditingController(text: profile?.remoteUrl ?? '');
     _token = TextEditingController(text: profile?.token ?? '');
     _lan = TextEditingController(text: profile?.lanUrl ?? '');
     _fingerprint = TextEditingController(
@@ -55,117 +55,96 @@ class _ILinkSetupState extends ConsumerState<ILinkSetup> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(iLinkProvider);
-    return p.PrismScaffold(
-      bar: buildILinkBar(
-        title: '连接 iStoreOS',
-        actions: [
-          if (state.profile != null)
-            p.TextButton(
+    final scheme = p.Theme.of(context).colorScheme;
+    return ILinkPage(
+      title: '连接 iStoreOS',
+      action: state.profile != null
+          ? p.TextButton(
               onPressed: state.loading ? null : state.cancelEditing,
               child: const Text('取消'),
-            ),
-        ],
-      ),
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          MediaQuery.paddingOf(context).top + ILinkPage.barHeight + 8,
-          20,
-          40,
+            )
+          : null,
+      children: [
+        Text(
+          '安全地连接你的路由器，无需暴露 LuCI 或 root 登录。',
+          style: p.AppTextStyle.subheadline
+              .of(context)
+              .copyWith(color: scheme.onSurfaceVariant),
         ),
-        children: [
-          Text(
-            'iLink',
-            style: p.AppTextStyle.largeTitle.of(context, emphasized: true),
+        const SizedBox(height: 18),
+        if (state.error != null) ILinkMessage(state.error!),
+        ILinkCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('DDNSTO 远程连接', style: p.AppTextStyle.headline.of(context)),
+              const SizedBox(height: 16),
+              p.TextFormField(
+                controller: _remote,
+                keyboardType: TextInputType.url,
+                decoration: const p.InputDecoration(
+                  hintText: 'https://你的前缀.ddnsto.com',
+                  helperText: 'DDNSTO 应映射到网关的 127.0.0.1:8089',
+                ),
+              ),
+              const SizedBox(height: 14),
+              p.SecretTextFormField(
+                controller: _token,
+                decoration: const p.InputDecoration(
+                  hintText: '设备凭据（64 位十六进制 token）',
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            '安全地连接你的路由器，无需暴露 LuCI 或 root 登录。',
-            style: p.AppTextStyle.subheadline
-                .of(context)
-                .copyWith(
-                  color: p.Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+        ILinkCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('局域网直连（可选）', style: p.AppTextStyle.headline.of(context)),
+              const SizedBox(height: 6),
+              Text(
+                '配置后优先走局域网，失败时自动切换 DDNSTO。',
+                style: p.AppTextStyle.footnote
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 16),
+              p.TextFormField(
+                controller: _lan,
+                keyboardType: TextInputType.url,
+                decoration: const p.InputDecoration(
+                  hintText: 'https://192.168.100.1:8443',
                 ),
+              ),
+              const SizedBox(height: 14),
+              p.TextFormField(
+                controller: _fingerprint,
+                decoration: const p.InputDecoration(
+                  hintText: 'LAN 证书 SHA-256 指纹',
+                  helperText: '只信任匹配的证书，不会关闭证书校验',
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 24),
-          if (state.error != null) ILinkMessage(state.error!),
-          ILinkCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('DDNSTO 远程连接', style: p.AppTextStyle.headline.of(context)),
-                const SizedBox(height: 18),
-                p.TextFormField(
-                  controller: _remote,
-                  keyboardType: TextInputType.url,
-                  decoration: const p.InputDecoration(
-                    hintText: 'https://你的前缀.ddnsto.com',
-                    helperText: 'DDNSTO 应映射到网关的 127.0.0.1:8089',
-                  ),
-                ),
-                const SizedBox(height: 16),
-                p.SecretTextFormField(
-                  controller: _token,
-                  decoration: const p.InputDecoration(
-                    hintText: '设备凭据（安装网关时生成）',
-                  ),
-                ),
-              ],
-            ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: p.FilledButton(
+            onPressed: state.loading ? null : _save,
+            child: Text(state.loading ? '正在验证连接…' : '保存并连接'),
           ),
-          ILinkCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('局域网直连（可选）', style: p.AppTextStyle.headline.of(context)),
-                const SizedBox(height: 6),
-                Text(
-                  '配置后优先走局域网，失败时切换 DDNSTO。',
-                  style: p.AppTextStyle.footnote
-                      .of(context)
-                      .copyWith(
-                        color: p.Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                ),
-                const SizedBox(height: 18),
-                p.TextFormField(
-                  controller: _lan,
-                  keyboardType: TextInputType.url,
-                  decoration: const p.InputDecoration(
-                    hintText: 'https://192.168.100.1:8443',
-                  ),
-                ),
-                const SizedBox(height: 16),
-                p.TextFormField(
-                  controller: _fingerprint,
-                  decoration: const p.InputDecoration(
-                    hintText: 'LAN 证书 SHA-256 指纹',
-                    helperText: '只信任匹配的证书，不会关闭证书校验',
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: p.FilledButton(
-              onPressed: state.loading ? null : _save,
-              child: Text(state.loading ? '正在验证连接…' : '保存并连接'),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '凭据仅保存在 Android 安全存储中。v0.1 所有接口均为只读。',
-            textAlign: TextAlign.center,
-            style: p.AppTextStyle.caption1
-                .of(context)
-                .copyWith(
-                  color: p.Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          '凭据仅保存在 Android 安全存储中 · 固定业务接口 · 最小权限',
+          textAlign: TextAlign.center,
+          style: p.AppTextStyle.caption1
+              .of(context)
+              .copyWith(color: scheme.onSurfaceVariant),
+        ),
+      ],
     );
   }
 }

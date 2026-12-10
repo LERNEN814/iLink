@@ -12,12 +12,15 @@ end
 
 function M.temp_path(prefix, suffix)
     counter = counter + 1
-    return "/tmp/ilink-" .. prefix .. "-" .. tostring(os.time()) .. "-" ..
-        tostring(counter) .. (suffix or "")
+    local ok, nixio = pcall(require, "nixio")
+    local pid = ok and nixio.getpid and nixio.getpid() or 0
+    return "/tmp/ilink-" .. prefix .. "-" .. tostring(pid) .. "-" ..
+        tostring(os.time()) .. "-" .. tostring(counter) .. (suffix or "")
 end
 
 function M.valid_name(value)
     return type(value) == "string" and #value > 0 and #value <= 128 and
+        not value:find("[%z\r\n]") and
         not value:find("/") and not value:find("\\") and not value:find("%.%.") and
         value ~= "." and value ~= ".."
 end
@@ -35,7 +38,6 @@ function M.decode_to(encoded, target)
     fs.unlink(staged)
 end
 
--- Content types the media player and the browser care about.
 M.mime_types = {
     mp4 = "video/mp4", mkv = "video/x-matroska", avi = "video/x-msvideo",
     mov = "video/quicktime", webm = "video/webm", flv = "video/x-flv",

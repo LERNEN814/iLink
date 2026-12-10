@@ -1,8 +1,9 @@
--- Service states and package updates: read-only views behind fixed names.
+-- Service states, WAN throughput, and package updates.
+local fs = require "nixio.fs"
+local nixio = require "nixio"
 local sys = require "luci.sys"
 local M = {}
 
--- id is the init script, process is what actually shows up in the process table.
 local SERVICES = {
     { id = "openclash", process = "clash", label = "OpenClash" },
     { id = "alist", process = "alist", label = "AList" },
@@ -12,17 +13,90 @@ local SERVICES = {
     { id = "ddnsto", process = "ddnsto", label = "DDNSTO" }
 }
 
+-- Single-pass /proc scan replaces six sequential `pidof` subshell forks.
+local function running_processes()
+    local wanted = {}
+    for _, s in ipairs(SERVICES) do wanted[s.process] = false end
+    local dir = fs.dir("/proc")
+    if not dir then return wanted end
+    for name in dir do
+        if name:match("^%d+$") then
+            local comm = fs.readfile("/proc/" .. name .. "/comm")
+            if comm then
+                comm = comm:gsub("%s+$", "")
+                if wanted[comm] ~= nil then
+                    wanted[comm] = true
+                else
+                    -- /proc/<pid>/comm is capped at 15 bytes (e.g., qbittorrent-nox).
+                    local cmd = fs.readfile("/proc/" .. name .. "/cmdline") or ""
+                    local exe = cmd:match("^([^%z]+)")
+                    if exe then
+                        local base = exe:match("([^/]+)$") or exe
+                        if wanted[base] ~= nil then wanted[base] = true end
+                    end
+                end
+            end
+        end
+    end
+    return wanted
+end
+
 function M.services()
+    local active = running_processes()
     local result = {}
     for _, service in ipairs(SERVICES) do
-        local code = sys.call("pidof " .. service.process .. " >/dev/null 2>&1")
         result[#result + 1] = {
             id = service.id,
             label = service.label,
-            running = code == 0
+            running = active[service.process] == true
         }
     end
     return { services = result }
+end
+
+local cached_wan_iface
+local cached_wan_at = 0
+
+local function default_wan_device()
+    local now = os.time()
+    if cached_wan_iface and now - cached_wan_at < 60 then
+        return cached_wan_iface
+    end
+    local route = fs.readfile("/proc/net/route") or ""
+    for line in route:gmatch("[^\r\n]+") do
+        local iface, dest = line:match("^(%S+)%s+(%S+)")
+        if dest == "00000000" and iface then
+            cached_wan_iface = iface
+            cached_wan_at = now
+            return iface
+        end
+    end
+    cached_wan_iface = "eth0"
+    cached_wan_at = now
+    return "eth0"
+end
+
+-- Pure-Lua /proc/net/dev read: avoids spawning ubus + rpcd + sh every second.
+function M.traffic()
+    local device = default_wan_device()
+    local rx, tx = 0, 0
+    for line in (fs.readfile("/proc/net/dev") or ""):gmatch("[^\r\n]+") do
+        local name, values = line:match("^%s*([%w%.%-]+):%s*(.+)$")
+        if name == device then
+            local fields = {}
+            for value in values:gmatch("%d+") do fields[#fields + 1] = tonumber(value) end
+            rx = fields[1] or 0
+            tx = fields[9] or 0
+            break
+        end
+    end
+    local seconds, micros = nixio.gettimeofday()
+    return {
+        device = device,
+        rx = rx,
+        tx = tx,
+        ts = seconds + micros / 1000000
+    }
 end
 
 local function helper(name, arguments)
@@ -34,18 +108,12 @@ local function helper(name, arguments)
     return result
 end
 
-function M.traffic()
-    return helper("traffic", { sample = false })
-end
-
 function M.exec(body)
     local command = type(body) == "table" and tostring(body.command or "") or ""
     if command == "" then error("empty command") end
     return helper("exec", { command = command })
 end
 
--- iStoreOS publishes no online firmware API, so the closest stable signal is
--- whether the vendor feed carries newer base-system packages.
 function M.network_snapshot()
     return helper("network-snapshot", { sample = false })
 end
@@ -98,7 +166,6 @@ function M.upgrade_status()
 end
 
 function M.updates()
-    -- opkg needs root; the ACL-gated helper runs the same read-only query.
     local connection = require("ubus").connect()
     if connection then
         local result, code = connection:call("ilink-action", "updates", {})

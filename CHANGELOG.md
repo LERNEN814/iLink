@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.1.0 — 2026-12-10
+
+全面性能优化、安全与交互修复、以及 Liquid Glass UI 重塑。**需要更新网关**（常驻守护进程 `ilinkd.lua` + `uhttpd -F`）。
+
+### 网关架构与连接提速
+
+- 新增非特权常驻 Lua HTTP/1.1 守护进程 `gateway/ilinkd.lua`，挂在 `uhttpd -F` 后方：消除逐请求 CGI 进程派生风暴，激活内存级 ubus/AList 会话复用与全局限流，并同时解锁 LAN 与 DDNSTO 远程播放的 HTTP Range 拖动；
+- 新增 `/v1/dashboard` 单往返聚合端点；`systeminfo.lua` 改为纯 Lua 读取 `/proc/net/dev` 与 `/proc`，消除高频子进程派生；
+- `rpcd/ilink-action` `ipcheck` 并行查询并缓存 45 秒；`files/upload-raw` 直接落盘目标磁盘并原子重命名，不再占满 `/tmp` 内存；
+- 客户端 `ILinkGatewayClient` 持久化复用 `Dio` 连接池、增加 1.8s LAN 快速超时与 60s 冷却记忆、修复仅配 LAN 与 HTML 502 错误解析、禁止非幂等 POST 跨通道重放。
+
+### 安全与交互修复
+
+- 修复 `files/stream` 设备令牌分支跳过 `canonical()` 沙箱的任意文件读取漏洞；
+- 修复网络配置回滚看门狗目标错误与 shell 优先级错误，并加入实时倒计时；
+- 补齐 `openclash/mode` 实现；修复 `alist.lua` 重复代码块与 401 刷新；修复 `downloader.lua` 完成态匹配与任务清理；修复 `ilink-upgrade.sh` 并发锁与状态判定；
+- 修复切换 Tab 销毁 `IndexedStack` 全部状态、主题索引映射错位、设置页编辑/清除不退栈、服务卡片展开逻辑反转、视频错误流未监听、下载进度无节流导致 Android 13+ 反复弹权限、文件覆盖与返回栈等问题；
+- 清理 132 个未使用的历史 LuCI Mobile 遗留文件与冗余依赖。
+
+### Liquid Glass UI 重塑
+
+- 新增 Impeller SDF 折射与色散着色器 `shaders/liquid_glass.frag` 与 `ILinkGlassSurface`、`ILinkSpringPress`、非阻塞 Liquid Glass 通知横幅与骨架屏；
+- `ILinkPage` 升级为滚动收起悬浮 Liquid Glass 顶栏、支持下拉刷新与子页返回按钮；消除双层阴影套娃卡片，统一矢量图标，流量图升级为平滑三次贝塞尔渐变曲线；
+- 代理页改为 2 列舒适节点卡片与按组批量测速；文件页新增路径面包屑、修改日期与图片缩放；终端页改为全高弹性布局与快捷命令条。
+
+## v1.0.1 — 2026-11-15
+
+掉盘检测。**需要更新网关**（新增 `files/storage` 端点）。
+
+### 背景
+
+USB 磁盘被拔出或掉盘后，`/mnt/data_sdb1` 只剩路由器闪存上的残留目录，
+文件页会把它当成真实内容展示——用户可能误删残留，也看不到「盘没了」的真相。
+
+### 改进
+
+- 网关新增 `files/storage`：读 `/proc/mounts` 判断共享目录是否真的挂载了磁盘，
+  在线时返回设备名与容量；
+- 文件页（路由器存储）进入或刷新时**先检测再列目录**：
+  掉盘时显示红色横幅「存储设备未挂载」与说明，隐藏重命名/删除入口，
+  并提供「重新检测」；
+- AList 源在报出「storage not found / no such file」时显示同一横幅
+  （AList 的存储后端指向同一块盘）；
+- 重新插入磁盘后点「重新检测」即恢复。
+
 ## v1.0.0 — 2026-11-12
 
 功能终版。**无需更新网关**（与 v0.9.2 完全一致）。

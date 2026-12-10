@@ -1,7 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:luci_mobile/ilink/ilink_feature_api.dart';
 import 'package:luci_mobile/ilink/ilink_feature_models.dart';
+import 'package:luci_mobile/ilink/ilink_glass.dart';
+import 'package:luci_mobile/ilink/ilink_theme.dart';
 import 'package:luci_mobile/ilink/ilink_widgets.dart';
+import 'package:prism_ui/icons/icons.dart' as icons;
 import 'package:prism_ui/prism_ui.dart' as p;
 
 /// Exit address and reputation of the current proxy node, ported from
@@ -78,26 +82,59 @@ class _ILinkIpQualityCardState extends State<ILinkIpQualityCard> {
                   .copyWith(color: scheme.error),
             )
           else if (quality == null)
-            Text(
-              '正在通过代理查询出口地址…',
-              style: p.AppTextStyle.caption1
-                  .of(context)
-                  .copyWith(color: scheme.onSurfaceVariant),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                ILinkShimmer(width: 180, height: 22),
+                SizedBox(height: 10),
+                Row(
+                  children: [
+                    ILinkShimmer(width: 72, height: 22),
+                    SizedBox(width: 8),
+                    ILinkShimmer(width: 96, height: 22),
+                  ],
+                ),
+              ],
             )
           else ...[
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Text(
-                    quality.ip,
-                    style: p.AppTextStyle.title2
-                        .of(context)
-                        .copyWith(
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: quality.ip));
+                      HapticFeedback.selectionClick();
+                      showILinkToast(context, '已复制出口 IP', isSuccess: true);
+                    },
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            quality.ip,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: p.AppTextStyle.title3
+                                .of(context, emphasized: true)
+                                .copyWith(
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                          ),
                         ),
+                        const SizedBox(width: 6),
+                        icons.GlyphIcon(
+                          ILinkGlyphs.copy,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+                const SizedBox(width: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -114,6 +151,7 @@ class _ILinkIpQualityCardState extends State<ILinkIpQualityCard> {
                         .copyWith(
                           color: levelColor,
                           fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                   ),
                 ),
@@ -144,6 +182,7 @@ class _ILinkIpQualityCardState extends State<ILinkIpQualityCard> {
                 if (quality.organization.isNotEmpty) quality.organization,
                 if (quality.asn != null) 'AS${quality.asn}',
               ].join(' · '),
+              copyable: true,
             ),
             ILinkKeyValue('数据来源', quality.source),
           ],

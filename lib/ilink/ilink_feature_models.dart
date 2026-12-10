@@ -1,3 +1,5 @@
+import 'package:luci_mobile/ilink/ilink_models.dart';
+
 class ProxyNode {
   const ProxyNode({
     required this.name,
@@ -180,14 +182,17 @@ class DownloadJob {
   final String state;
   final String detail;
 
-  factory DownloadJob.fromTorrent(Map<String, dynamic> json) => DownloadJob(
-    id: json['hash']?.toString() ?? '',
-    name: json['name']?.toString() ?? '',
-    kind: 'torrent',
-    progress: (json['progress'] as num?)?.toDouble() ?? 0,
-    state: json['state']?.toString() ?? '',
-    detail: json['speed'] is num ? '${json['speed']} B/s' : '',
-  );
+  factory DownloadJob.fromTorrent(Map<String, dynamic> json) {
+    final speed = json['speed'] as num?;
+    return DownloadJob(
+      id: json['hash']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      kind: 'torrent',
+      progress: (json['progress'] as num?)?.toDouble() ?? 0,
+      state: json['state']?.toString() ?? '',
+      detail: speed != null ? '${formatBytes(speed)}/s' : '',
+    );
+  }
 
   factory DownloadJob.fromVideo(Map<String, dynamic> json) {
     final tail = (json['tail'] as List? ?? const []).join(' ');
@@ -460,4 +465,30 @@ class IpQuality {
     if (isTor) 'Tor 出口',
     if (isAbuser) '滥用记录',
   ];
+}
+
+/// Whether the shared disk is actually mounted. A detached USB disk leaves the
+/// bare mount point on the router's flash, so listing it would show leftovers.
+class StorageState {
+  const StorageState({
+    required this.mounted,
+    required this.root,
+    this.device = '',
+    this.total = 0,
+    this.available = 0,
+  });
+
+  factory StorageState.fromJson(Map<String, dynamic> json) => StorageState(
+    mounted: json['mounted'] == true,
+    root: json['root']?.toString() ?? '',
+    device: json['device']?.toString() ?? '',
+    total: (json['total'] as num?)?.toInt() ?? 0,
+    available: (json['available'] as num?)?.toInt() ?? 0,
+  );
+
+  final bool mounted;
+  final String root;
+  final String device;
+  final int total;
+  final int available;
 }

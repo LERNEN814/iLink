@@ -1,18 +1,19 @@
 import 'dart:async';
+import 'dart:math' as math;
 
-import 'package:flutter/material.dart' show MaterialPageRoute;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:prism_ui/prism_ui.dart' as p;
+import 'package:url_launcher/url_launcher.dart';
 import 'package:luci_mobile/ilink/ilink_controller.dart';
 import 'package:luci_mobile/ilink/ilink_feature_api.dart';
 import 'package:luci_mobile/ilink/ilink_feature_models.dart';
+import 'package:luci_mobile/ilink/ilink_glass.dart';
 import 'package:luci_mobile/ilink/ilink_models.dart';
 import 'package:luci_mobile/ilink/ilink_notifications.dart';
 import 'package:luci_mobile/ilink/ilink_settings.dart';
 import 'package:luci_mobile/ilink/ilink_terminal.dart';
 import 'package:luci_mobile/ilink/ilink_widgets.dart';
-import 'package:prism_ui/prism_ui.dart' as p;
-import 'package:url_launcher/url_launcher.dart';
 
 class ToolsPage extends ConsumerStatefulWidget {
   const ToolsPage({super.key});
@@ -30,7 +31,9 @@ class _ToolsState extends ConsumerState<ToolsPage> {
   FirmwareInfo? _firmware;
   String? _firmwareNote;
   bool _downloading = false;
+  String? _removingJobId;
   bool _checkingUpdates = false;
+  String? _updateError;
   bool _upgrading = false;
   String _upgradeState = 'idle';
   List<String> _upgradeLog = const [];
@@ -38,6 +41,18 @@ class _ToolsState extends ConsumerState<ToolsPage> {
   FastNetResult? _fastNet;
   String? _fastNetLabel;
   bool _fastNetBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshJobs());
+  }
+
+  @override
+  void dispose() {
+    _link.dispose();
+    super.dispose();
+  }
 
   Future<void> _refreshJobs() async {
     try {
@@ -62,13 +77,12 @@ class _ToolsState extends ConsumerState<ToolsPage> {
         ref.read(iLinkProvider).client,
       ).submit(url);
       _link.clear();
-      if (mounted) {
-        setState(
-          () => _downloadNote = kind == 'torrent'
-              ? '已提交到 qBittorrent'
-              : '已开始解析并下载到 video 目录',
-        );
-      }
+      if (!mounted) return;
+      final note = kind == 'torrent'
+          ? '已提交到 qBittorrent'
+          : '已开始解析并下载到 video 目录';
+      setState(() => _downloadNote = note);
+      showILinkToast(context, note, isSuccess: true);
       await _refreshJobs();
     } catch (error) {
       if (mounted) setState(() => _downloadNote = error.toString());
@@ -77,11 +91,44 @@ class _ToolsState extends ConsumerState<ToolsPage> {
     }
   }
 
+  Future<void> _removeJob(DownloadJob job) async {
+    if (_removingJobId != null) return;
+    final confirmed = await p.showFloatingDialog<bool>(
+      context: context,
+      child: p.AlertDialog(
+        title: '移除下载任务？',
+        destructive: true,
+        actions: [
+          p.TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          p.TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('移除'),
+          ),
+        ],
+        child: Text(job.name.isEmpty ? job.id : job.name),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _removingJobId = job.id);
+    try {
+      await DownloaderService(ref.read(iLinkProvider).client).remove(job);
+      await _refreshJobs();
+      if (mounted) showILinkToast(context, '已移除任务', isSuccess: true);
+    } catch (error) {
+      if (mounted) setState(() => _downloadNote = error.toString());
+    } finally {
+      if (mounted) setState(() => _removingJobId = null);
+    }
+  }
+
   Future<void> _openTerminal() async {
     if (!await confirmTerminal(context)) return;
     if (!mounted) return;
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      p.CardPageRoute<void>(
         builder: (_) => ILinkTerminalPage(
           service: SystemInfoService(ref.read(iLinkProvider).client),
         ),
@@ -110,9 +157,12 @@ class _ToolsState extends ConsumerState<ToolsPage> {
   }
 
   Future<void> _openLuCiFlash() async {
-    final uri = Uri.parse(
-      'http://192.168.100.1/cgi-bin/luci/admin/system/flash',
-    );
+    final lanUrl = ref.read(iLinkProvider).profile?.lanUrl.trim() ?? '';
+    final lanHost = Uri.tryParse(lanUrl)?.host;
+    final host = (lanHost != null && lanHost.isNotEmpty)
+        ? lanHost
+        : '192.168.100.1';
+    final uri = Uri.parse('http://$host/cgi-bin/luci/admin/system/flash');
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
@@ -138,13 +188,14 @@ class _ToolsState extends ConsumerState<ToolsPage> {
         ),
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
     const noticeId = 4099;
     const notifier = TransferNotifier();
     setState(() {
       _upgrading = true;
       _upgradeState = 'running';
       _upgradeLog = const [];
+      _updateError = null;
     });
     try {
       await SystemInfoService(ref.read(iLinkProvider).client).startUpgrade();
@@ -194,26 +245,37 @@ class _ToolsState extends ConsumerState<ToolsPage> {
         });
         if (status.state != 'running') break;
       } catch (_) {
-        // The router may bounce during the upgrade; keep polling.
+        // Keep polling while router restarts services.
       }
     }
+    final stillRunning = _upgradeState == 'running';
+    final failed = _upgradeState == 'error';
     unawaited(
       notifier.done(
         id: noticeId,
-        title: _upgradeState == 'error' ? '更新失败' : '应用更新完成',
-        text: _upgradeState == 'error'
+        title: failed
+            ? '更新失败'
+            : stillRunning
+            ? '升级仍在后台运行'
+            : '应用更新完成',
+        text: failed
             ? (_upgradeLog.isEmpty ? '见路由器日志' : _upgradeLog.last)
+            : stillRunning
+            ? '轮询已超时，请稍后重新检查状态'
             : '服务已按需重启',
-        failed: _upgradeState == 'error',
+        failed: failed,
       ),
     );
     if (!mounted) return;
     setState(() => _upgrading = false);
-    await _checkUpdates();
+    if (!stillRunning) await _checkUpdates();
   }
 
   Future<void> _checkUpdates() async {
-    setState(() => _checkingUpdates = true);
+    setState(() {
+      _checkingUpdates = true;
+      _updateError = null;
+    });
     try {
       final check = await SystemInfoService(
         ref.read(iLinkProvider).client,
@@ -225,7 +287,7 @@ class _ToolsState extends ConsumerState<ToolsPage> {
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _downloadNote = error.toString());
+      if (mounted) setState(() => _updateError = error.toString());
     } finally {
       if (mounted) setState(() => _checkingUpdates = false);
     }
@@ -263,13 +325,28 @@ class _ToolsState extends ConsumerState<ToolsPage> {
     }
   }
 
+  static String _summaryLabel(String key) => switch (key) {
+    'natType' => 'NAT 类型',
+    'natError' => 'NAT 状态',
+    'publicIp' || 'externalIp' => '公网 IP',
+    'ipv6' || 'hasIpv6' => 'IPv6 支持',
+    'ipv6Address' => 'IPv6 地址',
+    'error' => '异常信息',
+    _ => key,
+  };
+
   Widget _fastNetCard() {
+    final scheme = p.Theme.of(context).colorScheme;
     final result = _fastNet;
     final summary = result?.summary ?? const <String, dynamic>{};
     final ping = (summary['pingMs'] as num?)?.toStringAsFixed(1);
     final jitter = (summary['jitterMs'] as num?)?.toStringAsFixed(1);
     final down = (summary['downloadBps'] as num?)?.toDouble();
     final up = (summary['uploadBps'] as num?)?.toDouble();
+    final recentLogs = result == null || result.logs.isEmpty
+        ? const <String>[]
+        : result.logs.skip(math.max(0, result.logs.length - 8)).toList();
+
     return ILinkCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -280,9 +357,7 @@ class _ToolsState extends ConsumerState<ToolsPage> {
             '在路由器上测速，会短暂占用带宽并消耗流量。',
             style: p.AppTextStyle.caption1
                 .of(context)
-                .copyWith(
-                  color: p.Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+                .copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
           Row(
@@ -324,9 +399,16 @@ class _ToolsState extends ConsumerState<ToolsPage> {
           ],
           if (result != null) ...[
             const SizedBox(height: 12),
-            if (ping != null) ILinkKeyValue('延迟', '$ping ms（抖动 $jitter ms）'),
-            if (down != null) ILinkKeyValue('下载', '${formatBytes(down / 8)}/s'),
-            if (up != null) ILinkKeyValue('上传', '${formatBytes(up / 8)}/s'),
+            if (ping != null)
+              ILinkKeyValue(
+                '延迟',
+                jitter != null ? '$ping ms（抖动 $jitter ms）' : '$ping ms',
+                tabular: true,
+              ),
+            if (down != null)
+              ILinkKeyValue('下载', '${formatBytes(down / 8)}/s', tabular: true),
+            if (up != null)
+              ILinkKeyValue('上传', '${formatBytes(up / 8)}/s', tabular: true),
             for (final entry in summary.entries)
               if (!const {
                 'pingMs',
@@ -334,30 +416,24 @@ class _ToolsState extends ConsumerState<ToolsPage> {
                 'downloadBps',
                 'uploadBps',
               }.contains(entry.key))
-                ILinkKeyValue(entry.key, '${entry.value}'),
-            if (result.logs.isNotEmpty) ...[
+                ILinkKeyValue(_summaryLabel(entry.key), '${entry.value}'),
+            if (recentLogs.isNotEmpty) ...[
               const SizedBox(height: 10),
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: ShapeDecoration(
-                  color: p.SurfaceLevel.inset.colorOf(
-                    p.Theme.of(context).colorScheme,
-                  ),
+                  color: p.SurfaceLevel.inset.colorOf(scheme),
                   shape: p.AppShape.all(16),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final line in result.logs.reversed.take(6))
+                    for (final line in recentLogs)
                       Text(
                         line,
                         style: p.AppTextStyle.caption1
                             .of(context)
-                            .copyWith(
-                              color: p.Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                            ),
+                            .copyWith(color: scheme.onSurfaceVariant),
                       ),
                   ],
                 ),
@@ -371,12 +447,16 @@ class _ToolsState extends ConsumerState<ToolsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(iLinkProvider);
-    final data = state.data!;
+    final slice = ref.watch(
+      iLinkProvider.select(
+        (s) => (release: s.data?.release ?? '', refreshing: s.refreshing),
+      ),
+    );
+    final scheme = p.Theme.of(context).colorScheme;
     return ILinkPage(
       title: '工具',
-      refreshing: state.refreshing,
-      onRefresh: () => ref.read(iLinkProvider).refresh(),
+      refreshing: slice.refreshing,
+      onRefresh: () => ref.read(iLinkProvider).refresh(resetTransport: true),
       children: [
         ILinkSettingsBar(onTap: () => openSettings(context)),
         const ILinkSectionTitle('终端'),
@@ -414,14 +494,16 @@ class _ToolsState extends ConsumerState<ToolsPage> {
                   _downloadNote!,
                   style: p.AppTextStyle.caption1
                       .of(context)
-                      .copyWith(
-                        color: p.Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                      .copyWith(color: scheme.onSurfaceVariant),
                 ),
               ],
-              for (final job in _jobs.take(8))
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
+              if (_jobs.isNotEmpty) const SizedBox(height: 10),
+              for (final job in _jobs)
+                ILinkInsetRow(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -432,40 +514,38 @@ class _ToolsState extends ConsumerState<ToolsPage> {
                               job.name.isEmpty ? job.id : job.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: p.AppTextStyle.footnote.of(context),
+                              style: p.AppTextStyle.footnote.of(
+                                context,
+                                emphasized: true,
+                              ),
                             ),
                           ),
                           p.TextButton(
-                            onPressed: () async {
-                              await DownloaderService(
-                                ref.read(iLinkProvider).client,
-                              ).remove(job);
-                              await _refreshJobs();
-                            },
-                            child: const Text('移除'),
+                            onPressed: _removingJobId == job.id
+                                ? null
+                                : () => _removeJob(job),
+                            child: Text(
+                              _removingJobId == job.id ? '移除中' : '移除',
+                            ),
                           ),
                         ],
                       ),
                       p.LinearProgressIndicator(
                         value: job.progress.clamp(0, 1),
                         minHeight: 4,
-                        backgroundColor: p.Theme.of(
-                          context,
-                        ).colorScheme.surfaceContainerHighest,
+                        backgroundColor: scheme.surfaceContainerHighest,
                       ),
-                      if (job.detail.isNotEmpty)
+                      if (job.detail.isNotEmpty) ...[
+                        const SizedBox(height: 4),
                         Text(
                           '${job.state} · ${job.detail}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: p.AppTextStyle.caption1
                               .of(context)
-                              .copyWith(
-                                color: p.Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
+                              .copyWith(color: scheme.onSurfaceVariant),
                         ),
+                      ],
                     ],
                   ),
                 ),
@@ -475,143 +555,186 @@ class _ToolsState extends ConsumerState<ToolsPage> {
         const ILinkSectionTitle('网络体检'),
         _fastNetCard(),
         const ILinkSectionTitle('固件与应用更新'),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: ILinkCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('固件', style: p.AppTextStyle.headline.of(context)),
-                    const SizedBox(height: 6),
-                    Text(
-                      _firmware?.release ?? data.release,
-                      style: p.AppTextStyle.caption1
-                          .of(context)
-                          .copyWith(
-                            color: p.Theme.of(
-                              context,
-                            ).colorScheme.onSurfaceVariant,
-                          ),
+        ILinkCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '系统固件',
+                      style: p.AppTextStyle.headline.of(context),
                     ),
-                    const SizedBox(height: 12),
-                    p.OutlinedButton(
+                  ),
+                  Text(
+                    _firmware?.release ?? slice.release,
+                    style: p.AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: p.OutlinedButton(
                       onPressed: _checkingFirmware ? null : _checkFirmware,
                       child: Text(_checkingFirmware ? '检查中…' : '检查固件更新'),
                     ),
-                    const SizedBox(height: 8),
-                    p.OutlinedButton(
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: p.OutlinedButton(
                       onPressed: _openLuCiFlash,
                       child: const Text('打开固件升级'),
                     ),
-                    if (_firmwareNote != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          _firmwareNote!,
-                          style: p.AppTextStyle.caption1
-                              .of(context)
-                              .copyWith(
-                                color: p.Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '刷写固件在系统浏览器中完成；应用只检查系统组件版本。',
-                      style: p.AppTextStyle.caption1
-                          .of(context)
-                          .copyWith(
-                            color: p.Theme.of(
-                              context,
-                            ).colorScheme.onSurfaceVariant,
-                          ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: ILinkCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('应用', style: p.AppTextStyle.headline.of(context)),
-                    const SizedBox(height: 6),
-                    Text(
-                      _updates.isEmpty
-                          ? (_pinnedUpdates > 0
-                                ? '$_pinnedUpdates 个由系统锁定'
-                                : '尚未检查')
-                          : '${_updates.length} 个可更新',
-                      style: p.AppTextStyle.caption1
-                          .of(context)
-                          .copyWith(
-                            color: p.Theme.of(
-                              context,
-                            ).colorScheme.onSurfaceVariant,
-                          ),
+              if (_firmwareNote != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    _firmwareNote!,
+                    style: p.AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              const SizedBox(height: 6),
+              Text(
+                '刷写固件在系统浏览器中完成；应用只检查系统组件版本。',
+                style: p.AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        ILinkCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '软件包更新',
+                      style: p.AppTextStyle.headline.of(context),
                     ),
-                    const SizedBox(height: 12),
-                    p.OutlinedButton(
+                  ),
+                  Text(
+                    _updates.isEmpty
+                        ? (_pinnedUpdates > 0
+                              ? '$_pinnedUpdates 个由系统锁定'
+                              : '尚未检查')
+                        : '${_updates.length} 个可更新',
+                    style: p.AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: p.OutlinedButton(
                       onPressed: _checkingUpdates || _upgrading
                           ? null
                           : _checkUpdates,
                       child: Text(_checkingUpdates ? '检查中…' : '检查更新'),
                     ),
-                    const SizedBox(height: 8),
-                    p.OutlinedButton(
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: p.FilledButton(
                       onPressed: _upgrading || _updates.isEmpty
                           ? null
                           : _startUpgrade,
                       child: Text(_upgrading ? '更新中…' : '一键更新'),
                     ),
-                    if (_upgrading || _upgradeState != 'idle')
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
+                  ),
+                ],
+              ),
+              if (_updateError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _updateError!,
+                    style: p.AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: scheme.error),
+                  ),
+                ),
+              if (_updates.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final pkg in _updates.take(16))
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: ShapeDecoration(
+                          color: scheme.surfaceContainerHighest.withValues(
+                            alpha: 0.6,
+                          ),
+                          shape: p.AppShape.full,
+                        ),
                         child: Text(
-                          switch (_upgradeState) {
-                            'done' => '更新完成',
-                            'error' => '更新失败，请查看路由器日志',
-                            'running' => '正在更新，请勿断电',
-                            _ => '准备中',
-                          },
-                          style: p.AppTextStyle.caption1
-                              .of(context)
-                              .copyWith(
-                                color: _upgradeState == 'error'
-                                    ? p.Theme.of(context).colorScheme.error
-                                    : p.Theme.of(
-                                        context,
-                                      ).colorScheme.onSurfaceVariant,
-                              ),
+                          pkg,
+                          style: p.AppTextStyle.caption2.of(context),
                         ),
                       ),
-                    if (_upgradeLog.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          _upgradeLog.last,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: p.AppTextStyle.caption1
-                              .of(context)
-                              .copyWith(
-                                color: p.Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                        ),
+                    if (_updates.length > 16)
+                      Text(
+                        '等共 ${_updates.length} 个',
+                        style: p.AppTextStyle.caption2
+                            .of(context)
+                            .copyWith(color: scheme.onSurfaceVariant),
                       ),
                   ],
                 ),
-              ),
-            ),
-          ],
+              ],
+              if (_upgrading || _upgradeState != 'idle')
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    switch (_upgradeState) {
+                      'done' => '更新完成',
+                      'error' => '更新失败，请查看路由器日志',
+                      'running' => '正在更新，请勿断电',
+                      _ => '准备中',
+                    },
+                    style: p.AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(
+                          color: _upgradeState == 'error'
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ),
+              if (_upgradeLog.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    _upgradeLog.last,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: p.AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+            ],
+          ),
         ),
       ],
     );

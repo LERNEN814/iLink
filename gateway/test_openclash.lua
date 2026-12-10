@@ -47,18 +47,21 @@ package.preload["nixio"] = function()
     end }
 end
 package.preload["nixio.fs"] = function()
-    return { readfile = function() return "/etc/openclash/config/test.yaml\n" end }
+    return {
+        readfile = function() return "/etc/openclash/config/test.yaml\n" end,
+        basename = function(p) return tostring(p):match("([^/]+)$") or p end,
+    }
 end
 io.open = function(path)
     assert(path == "/etc/ilink/clash_secret")
-    return { read = function() return secret .. "\n" end }
+    return { read = function() return secret .. "\n" end, close = function() end }
 end
 
 local clash = require "openclash"
 local status = clash.status()
 assert(status.running and status.version == "test-core")
 assert(status.connections == 1 and status.download == 3)
-assert(status.config == "/etc/openclash/config/test.yaml")
+assert(status.config == "test.yaml")
 assert(not json.stringify(status):find(secret, 1, true))
 local groups = clash.groups().groups
 assert(#groups == 1 and groups[1].nodes[1].delay == 123)
@@ -80,4 +83,7 @@ for _, body in ipairs({
     assert(not pcall(clash.select, body), "invalid proxy input must be rejected")
 end
 assert(not pcall(clash.close, { id = "../configs" }))
+assert(clash.mode({ mode = "Global" }).mode == "global")
+assert(requests[#requests]:find("PATCH /configs", 1, true))
+assert(not pcall(clash.mode, { mode = "invalid" }))
 print("OpenClash chunked HTTP, filtering and fixed-route tests: OK")

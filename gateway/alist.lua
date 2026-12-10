@@ -23,89 +23,6 @@ local function read_credentials()
 end
 
 local temp_path = function(suffix) return util.temp_path("alist", suffix) end
-local shell_quote = util.shell_quote
-
-local function http(method, path, headers, body, timeout)
-    local socket = nixio.connect(HOST, PORT)
-    if not socket then error("AList is not reachable") end
-    socket:setopt("socket", "rcvtimeo", timeout or 20)
-    socket:setopt("socket", "sndtimeo", 15)
-    local head = { method .. " " .. path .. " HTTP/1.1\r\n", "Host: 127.0.0.1\r\n" }
-    for name, value in pairs(headers or {}) do
-        head[#head + 1] = name .. ": " .. value .. "\r\n"
-    end
-    head[#head + 1] = "Content-Length: " .. #(body or "") .. "\r\n"
-    head[#head + 1] = "Connection: close\r\n\r\n"
-    if not socket:send(table.concat(head) .. (body or "")) then
-        socket:close()
-        error("AList write failed")
-    end
-    local chunks, total = {}, 0
-    while true do
-        local chunk = socket:recv(16384)
-        if not chunk or #chunk == 0 then break end
-        total = total + #chunk
-        if total > MAX_BODY then socket:close(); error("AList response too large") end
-        chunks[#chunks + 1] = chunk
-    end
-    socket:close()
-    local raw = table.concat(chunks)
-    local header, payload = raw:match("^(.-)\r\n\r\n(.*)$")
-    if not header then error("invalid AList response") end
-    local code = tonumber(header:match("^HTTP/%d%.%d%s+(%d+)")) or 0
-    if header:lower():find("transfer%-encoding:%s*chunked") then
-        local decoded, position = {}, 1
-        while true do
-            local _, stop, size_text = payload:find("^(%x+)[^\r\n]*\r\n", position)
-            if not stop then break end
-            local size = tonumber(size_text, 16)
-            position = stop + 1
-            if size == 0 then break end
-            decoded[#decoded + 1] = payload:sub(position, position + size - 1)
-            position = position + size + 2
-        end
-        payload = table.concat(decoded)
-    end
-    return code, payload
-end
-
-local function login()
-    if token and os.time() - token_at < 3600 then return token end
-    local user, password = read_credentials()
-    local code, body = http("POST", "/api/auth/login",
-        { ["Content-Type"] = "application/json" },
-        json.stringify({ username = user, password = password }))
-    if code ~= 200 then error("AList login rejected") end
-    local parsed = json.parse(body)
-    local value = parsed and parsed.data and parsed.data.token
-    if not value then error("AList login failed") end
-    token, token_at = value, os.time()
-    return token
-end
-
-local function api(path, payload)
-    local code, body = http("POST", path, {
-        ["Authorization"] = login(),
-        ["Content-Type"] = "application/json"
-    }, json.stringify(payload or {}))
-    if code ~= 200 then error("AList request failed") end
-    local parsed = json.parse(body)
-    if not parsed then error("invalid AList response") end
-    if parsed.code ~= 200 then
-        error("AList: " .. tostring(parsed.message or parsed.code))
-    end
-    return parsed.data or {}
-end
-
-local function clean_path(value, allow_root)
-    if type(value) ~= "string" or #value > 1024 then error("invalid path") end
-    if value:find("%.%.") or value:find("[\\%z\r\n]") then error("invalid path") end
-    if not value:match("^/") then value = "/" .. value end
-    if #value > 1 and value:match("/$") then value = value:sub(1, -2) end
-    if value == "/" and not allow_root then error("invalid path") end
-    return value
-end
-
 local valid_name = util.valid_name
 local encode_file = util.encode_file
 local decode_to = util.decode_to
@@ -154,8 +71,8 @@ local function http(method, path, headers, body, timeout)
     return code, payload
 end
 
-local function login()
-    if token and os.time() - token_at < 3600 then return token end
+local function login(force)
+    if not force and token and os.time() - token_at < 3600 then return token end
     local user, password = read_credentials()
     local code, body = http("POST", "/api/auth/login",
         { ["Content-Type"] = "application/json" },
@@ -169,12 +86,21 @@ local function login()
 end
 
 local function api(path, payload)
+    local serialized = json.stringify(payload or {})
     local code, body = http("POST", path, {
-        ["Authorization"] = login(),
+        ["Authorization"] = login(false),
         ["Content-Type"] = "application/json"
-    }, json.stringify(payload or {}))
+    }, serialized)
+    local parsed = code == 200 and json.parse(body) or nil
+    if code == 401 or (parsed and parsed.code == 401) then
+        token, token_at = nil, nil
+        code, body = http("POST", path, {
+            ["Authorization"] = login(true),
+            ["Content-Type"] = "application/json"
+        }, serialized)
+        parsed = code == 200 and json.parse(body) or nil
+    end
     if code ~= 200 then error("AList request failed") end
-    local parsed = json.parse(body)
     if not parsed then error("invalid AList response") end
     if parsed.code ~= 200 then
         error("AList: " .. tostring(parsed.message or parsed.code))
@@ -225,8 +151,6 @@ end
 function M.rename(body)
     local path = clean_path(body.path)
     if not valid_name(body.name) then error("invalid name") end
-    local parent = path:match("^(.*)/[^/]+$")
-    if not parent or parent == "" then parent = "/" end
     api("/api/fs/rename", { path = path, name = body.name })
     return { renamed = true }
 end
@@ -258,7 +182,7 @@ function M.upload(body)
     if handle then handle:close() end
     fs.unlink(staged)
     local code = http("PUT", "/api/fs/put", {
-        ["Authorization"] = login(),
+        ["Authorization"] = login(false),
         ["File-Path"] = urlcode.escape_path(target),
         ["Content-Type"] = "application/octet-stream",
         ["Content-Length"] = tostring(#payload)
@@ -277,7 +201,7 @@ function M.download(body)
     local target = raw:match("^https?://[^/]+(/.*)$")
     if not target then error("invalid download url") end
     local code, payload = http("GET", target, {
-        ["Authorization"] = login()
+        ["Authorization"] = login(false)
     }, nil, 120)
     if code ~= 200 then error("AList download failed") end
     if #payload > MAX_BODY then error("file too large") end

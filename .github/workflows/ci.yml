@@ -45,5 +45,8 @@ jobs:
       - name: Analyze Project Source
         run: flutter analyze --fatal-infos
 
+      - name: Verify Gateway Scripts
+        run: sh -n gateway/install.sh gateway/test.sh gateway/ilink.init gateway/ilink-upgrade.sh
+
       - name: Run Tests
         run: flutter test

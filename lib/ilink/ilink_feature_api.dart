@@ -77,10 +77,15 @@ class OpenClashService {
     return (result['delay'] as num?)?.toInt() ?? 0;
   }
 
-  Future<({List<String> configs, String current})> configs() async {
+  Future<({List<String> configs, String current, List<ConfigEntry> entries})>
+  loadConfigs() async {
     final fake = _fakeData;
     if (fake != null) {
-      return (configs: const <String>[], current: fake.configName);
+      return (
+        configs: const <String>[],
+        current: fake.configName,
+        entries: const <ConfigEntry>[],
+      );
     }
     final result = await client!.json('GET', 'openclash/configs');
     return (
@@ -88,18 +93,20 @@ class OpenClashService {
           .map((item) => '$item')
           .toList(),
       current: result['current']?.toString() ?? '',
+      entries: (result['entries'] as List? ?? const [])
+          .whereType<Map>()
+          .map((item) => ConfigEntry.fromJson(Map<String, dynamic>.from(item)))
+          .toList(),
     );
   }
 
-  Future<List<ConfigEntry>> configEntries() async {
-    final fake = _fakeData;
-    if (fake != null) return const <ConfigEntry>[];
-    final result = await client!.json('GET', 'openclash/configs');
-    return (result['entries'] as List? ?? const [])
-        .whereType<Map>()
-        .map((item) => ConfigEntry.fromJson(Map<String, dynamic>.from(item)))
-        .toList();
+  Future<({List<String> configs, String current})> configs() async {
+    final loaded = await loadConfigs();
+    return (configs: loaded.configs, current: loaded.current);
   }
+
+  Future<List<ConfigEntry>> configEntries() async =>
+      (await loadConfigs()).entries;
 
   Future<SubscriptionUsage> subscription(String name) async {
     if (_fakeData != null) {
@@ -338,6 +345,14 @@ class FileService {
   final ILinkGatewayClient? client;
   final List<FileEntry>? _fakeEntries;
 
+  /// Reports whether the shared disk is mounted, without touching files.
+  Future<StorageState> storage() async {
+    if (_fakeEntries != null) {
+      return const StorageState(mounted: true, root: '/mnt/data_sdb1');
+    }
+    return StorageState.fromJson(await client!.json('GET', 'files/storage'));
+  }
+
   Future<List<FileEntry>> list(String path) async {
     final fake = _fakeEntries;
     if (fake != null) return fake;
@@ -437,10 +452,17 @@ class FileService {
     String dir,
     String name,
     String filePath, {
+    bool overwrite = false,
     void Function(int sent, int total)? onProgress,
   }) async {
     if (_fakeEntries != null) return;
-    await client!.uploadFile(dir, name, filePath, onProgress: onProgress);
+    await client!.uploadFile(
+      dir,
+      name,
+      filePath,
+      overwrite: overwrite,
+      onProgress: onProgress,
+    );
   }
 
   /// A ticketed mpv URL for the built-in video player.

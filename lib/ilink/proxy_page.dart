@@ -1,12 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:prism_ui/prism_ui.dart' as p;
 import 'package:prism_ui/icons/icons.dart' as icons;
-import 'package:luci_mobile/ilink/ilink_theme.dart';
+import 'package:prism_ui/prism_ui.dart' as p;
 import 'package:luci_mobile/ilink/ilink_controller.dart';
 import 'package:luci_mobile/ilink/ilink_feature_api.dart';
 import 'package:luci_mobile/ilink/ilink_feature_models.dart';
+import 'package:luci_mobile/ilink/ilink_glass.dart';
 import 'package:luci_mobile/ilink/ilink_models.dart';
+import 'package:luci_mobile/ilink/ilink_theme.dart';
 import 'package:luci_mobile/ilink/ilink_widgets.dart';
 
 class ProxyPage extends ConsumerStatefulWidget {
@@ -50,11 +53,26 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
           const Duration(seconds: 15),
         )) {
       _data = cached;
+      _currentConfig = cached.configName;
       _loading = false;
-      if (_tab == 1) _loadConnectionsIfNeeded();
+      unawaited(_loadConfigs());
+      if (_tab == 1) unawaited(_loadConnectionsIfNeeded());
       return;
     }
-    _refresh();
+    unawaited(_refresh());
+  }
+
+  Future<void> _loadConfigs() async {
+    try {
+      final loaded = await _service.loadConfigs();
+      if (!mounted) return;
+      setState(() {
+        _configEntries = loaded.entries;
+        if (loaded.current.isNotEmpty) _currentConfig = loaded.current;
+      });
+    } catch (_) {
+      // Config list failure stays non-blocking on initial cache render.
+    }
   }
 
   Future<void> _refresh() async {
@@ -62,18 +80,24 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     try {
       final results = await Future.wait([
         _service.load(),
-        _service.configs(),
-        _service.configEntries(),
+        _service.loadConfigs(),
       ]);
       final data = results[0] as OpenClashData;
-      final configs = results[1] as ({List<String> configs, String current});
-      final entries = results[2] as List<ConfigEntry>;
+      final configs =
+          results[1]
+              as ({
+                List<String> configs,
+                String current,
+                List<ConfigEntry> entries,
+              });
       ref.read(iLinkProvider).cacheOpenClash(data);
       if (!mounted) return;
       setState(() {
         _data = data;
-        _configEntries = entries;
-        _currentConfig = configs.current;
+        _configEntries = configs.entries;
+        _currentConfig = configs.current.isNotEmpty
+            ? configs.current
+            : data.configName;
         _error = null;
       });
       if (_tab == 1) await _loadConnectionsIfNeeded(force: true);
@@ -112,12 +136,18 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     }
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(
+    Future<void> Function() action, {
+    String? toastMessage,
+  }) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
       await action();
       await _refresh();
+      if (mounted && toastMessage != null) {
+        showILinkToast(context, toastMessage, isSuccess: true);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -130,7 +160,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     setState(() => _testing.add(node.name));
     try {
       final delay = await _service.testDelay(node.name);
-      if (mounted) setState(() => _delays[node.name] = delay);
+      if (mounted) setState(() => _delays[node.name] = delay == 0 ? -1 : delay);
     } catch (_) {
       if (mounted) setState(() => _delays[node.name] = -1);
     } finally {
@@ -141,6 +171,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
   @override
   Widget build(BuildContext context) {
     final data = _data;
+    final scheme = p.Theme.of(context).colorScheme;
     return ILinkPage(
       title: '代理',
       refreshing: _loading,
@@ -149,9 +180,17 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
         if (_error != null) ILinkMessage(_error!),
         if (data == null)
           _loading
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 80),
-                  child: Center(child: p.ActivityIndicator()),
+              ? const ILinkCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ILinkShimmer(width: 140, height: 22),
+                      SizedBox(height: 12),
+                      ILinkShimmer(width: double.infinity, height: 14),
+                      SizedBox(height: 8),
+                      ILinkShimmer(width: 220, height: 14),
+                    ],
+                  ),
                 )
               : ILinkCard(
                   child: Column(
@@ -169,11 +208,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                         _error ?? '启动后即可查看代理信息。',
                         style: p.AppTextStyle.caption1
                             .of(context)
-                            .copyWith(
-                              color: p.Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                            ),
+                            .copyWith(color: scheme.onSurfaceVariant),
                       ),
                       const SizedBox(height: 14),
                       Row(
@@ -218,32 +253,38 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                ILinkKeyValue('配置文件', data.configName),
+                const SizedBox(height: 10),
+                ILinkKeyValue('配置文件', data.configName, copyable: true),
                 ILinkKeyValue('核心', data.version),
                 ILinkKeyValue('模式', data.mode.toUpperCase()),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ILinkMetric(
-                        label: '活跃连接',
-                        value: '${data.connectionTotal}',
+                ILinkInsetRow(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _InlineStat(
+                          label: '活跃连接',
+                          value: '${data.connectionTotal}',
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      child: ILinkMetric(
-                        label: '下载',
-                        value: formatBytes(data.download),
+                      Expanded(
+                        child: _InlineStat(
+                          label: '下载',
+                          value: formatBytes(data.download),
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      child: ILinkMetric(
-                        label: '上传',
-                        value: formatBytes(data.upload),
+                      Expanded(
+                        child: _InlineStat(
+                          label: '上传',
+                          value: formatBytes(data.upload),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -253,12 +294,12 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
             value: _tab,
             onChanged: (value) {
               setState(() => _tab = value);
-              if (value == 1) _loadConnectionsIfNeeded();
+              if (value == 1) unawaited(_loadConnectionsIfNeeded());
             },
           ),
           const SizedBox(height: 14),
           if (_tab == 0) _buildGroups(data),
-          if (_tab == 1) _buildConnections(data),
+          if (_tab == 1) _buildConnections(),
           if (_tab == 2) _buildConfig(data),
         ],
       ],
@@ -266,22 +307,23 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
   }
 
   Widget _buildGroups(OpenClashData data) {
-    if (data.groups.isEmpty) return const ILinkEmpty('暂无代理组');
+    if (data.groups.isEmpty) {
+      return const ILinkEmpty('暂无代理组', glyph: ILinkGlyphs.proxy);
+    }
     final groups = orderedProxyGroups(data.groups);
     _groupIndex = _groupIndex.clamp(0, groups.length - 1);
     final group = groups[_groupIndex];
+    final scheme = p.Theme.of(context).colorScheme;
     return Column(
       children: [
         Row(
           children: [
             Expanded(
               child: Text(
-                '节点测完即显示，点击节点切换',
+                '按组并发测速 · 点击节点切换',
                 style: p.AppTextStyle.caption1
                     .of(context)
-                    .copyWith(
-                      color: p.Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+                    .copyWith(color: scheme.onSurfaceVariant),
               ),
             ),
             p.OutlinedButton(
@@ -306,18 +348,34 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
         ),
         const SizedBox(height: 12),
         ILinkCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          child: Row(
             children: [
-              Text(group.name, style: p.AppTextStyle.headline.of(context)),
-              const SizedBox(height: 4),
-              Text(
-                '${group.type} · 当前 ${group.now}',
-                style: p.AppTextStyle.footnote
-                    .of(context)
-                    .copyWith(
-                      color: p.Theme.of(context).colorScheme.onSurfaceVariant,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      group.name,
+                      style: p.AppTextStyle.headline.of(context),
                     ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${group.type} · 当前 ${group.now}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: p.AppTextStyle.footnote
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                '${group.nodes.length} 节点',
+                style: p.AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -326,10 +384,10 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 3,
+            crossAxisCount: 2,
             mainAxisSpacing: 10,
             crossAxisSpacing: 10,
-            childAspectRatio: 0.82,
+            childAspectRatio: 1.52,
           ),
           itemCount: group.nodes.length,
           itemBuilder: (context, index) {
@@ -337,7 +395,6 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
             final selected = group.now == node.name;
             final delay =
                 _delays[node.name] ?? (node.delay > 0 ? node.delay : null);
-            final scheme = p.Theme.of(context).colorScheme;
             final delayColor = delay == null || delay == 0
                 ? scheme.onSurfaceVariant
                 : delay < 0 || delay > 800
@@ -345,63 +402,103 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                 : delay < 350
                 ? scheme.success
                 : scheme.warning;
-            return p.PressSurface(
-              fill: selected
-                  ? scheme.primary.withValues(alpha: 0.12)
-                  : p.SurfaceLevel.card.colorOf(scheme),
-              shape: p.AppShape.all(20),
-              onPressed: _busy || group.type != 'Selector'
+            final cardShape = p.AppShape.all(20).copyWith(
+              side: BorderSide(
+                color: selected
+                    ? scheme.primary.withValues(alpha: 0.65)
+                    : scheme.outlineVariant.withValues(alpha: 0.25),
+                width: selected ? 1.2 : 0.7,
+              ),
+            );
+            return ILinkSpringPress(
+              onTap: _busy || group.type != 'Selector'
                   ? null
-                  : () => _run(() => _service.select(group.name, node.name)),
-              child: Padding(
-                padding: const EdgeInsets.all(11),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            node.type,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: p.AppTextStyle.caption2
-                                .of(context)
-                                .copyWith(color: scheme.onSurfaceVariant),
+                  : () => _run(
+                      () => _service.select(group.name, node.name),
+                      toastMessage: '已切换到 ${node.name}',
+                    ),
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: selected
+                      ? scheme.primary.withValues(alpha: 0.14)
+                      : p.SurfaceLevel.card.colorOf(scheme),
+                  shape: cardShape,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(13, 11, 10, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              node.type,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: p.AppTextStyle.caption2
+                                  .of(context)
+                                  .copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ),
+                          if (selected)
+                            icons.GlyphIcon(
+                              ILinkGlyphs.check,
+                              size: 14,
+                              color: scheme.primary,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Expanded(
+                        child: Text(
+                          node.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: p.AppTextStyle.subheadline.of(
+                            context,
+                            emphasized: true,
                           ),
                         ),
-                        if (selected)
-                          Text('✓', style: TextStyle(color: scheme.primary)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Expanded(
-                      child: Text(
-                        node.name,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: p.AppTextStyle.caption1.of(
-                          context,
-                          emphasized: true,
-                        ),
                       ),
-                    ),
-                    GestureDetector(
-                      onTap: () => _test(node),
-                      child: Text(
-                        _testing.contains(node.name)
-                            ? '测试中…'
-                            : delay == null || delay == 0
-                            ? '点击测速'
-                            : delay < 0
-                            ? '不可用'
-                            : '$delay ms',
-                        style: p.AppTextStyle.caption1
-                            .of(context, emphasized: true)
-                            .copyWith(color: delayColor),
+                      Row(
+                        children: [
+                          const Spacer(),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => _test(node),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: ShapeDecoration(
+                                color: delayColor.withValues(alpha: 0.12),
+                                shape: p.AppShape.full,
+                              ),
+                              child: Text(
+                                _testing.contains(node.name)
+                                    ? '测速中…'
+                                    : delay == null || delay == 0
+                                    ? '测速'
+                                    : delay < 0
+                                    ? '超时'
+                                    : '$delay ms',
+                                style: p.AppTextStyle.caption2
+                                    .of(context, emphasized: true)
+                                    .copyWith(
+                                      color: delayColor,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             );
@@ -411,36 +508,48 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     );
   }
 
-  Widget _buildConnections(OpenClashData data) {
+  Widget _buildConnections() {
     if (_connectionsLoading && _connections.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 60),
-        child: Center(child: p.ActivityIndicator()),
+      return const ILinkCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ILinkShimmer(width: 200, height: 16),
+            SizedBox(height: 10),
+            ILinkShimmer(width: 140, height: 12),
+          ],
+        ),
       );
     }
-    if (_connections.isEmpty) return const ILinkEmpty('暂无活跃连接');
+    if (_connections.isEmpty) {
+      return const ILinkEmpty('暂无活跃连接', glyph: ILinkGlyphs.proxy);
+    }
+    final scheme = p.Theme.of(context).colorScheme;
     return Column(
       children: [
         for (final connection in _connections)
           ILinkCard(
+            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   connection.host.isEmpty ? '未知目标' : connection.host,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: p.AppTextStyle.subheadline.of(
                     context,
                     emphasized: true,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
                   '${connection.rule} · ${connection.chain.join(' → ')}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: p.AppTextStyle.caption1
                       .of(context)
-                      .copyWith(
-                        color: p.Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                      .copyWith(color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -448,13 +557,22 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                     Expanded(
                       child: Text(
                         '↑ ${formatBytes(connection.upload)}  ↓ ${formatBytes(connection.download)}',
-                        style: p.AppTextStyle.caption1.of(context),
+                        style: p.AppTextStyle.caption1
+                            .of(context)
+                            .copyWith(
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                       ),
                     ),
                     p.TextButton(
                       onPressed: _busy
                           ? null
-                          : () => _run(() => _service.close(connection.id)),
+                          : () => _run(
+                              () => _service.close(connection.id),
+                              toastMessage: '已断开连接',
+                            ),
                       child: const Text('断开'),
                     ),
                   ],
@@ -493,13 +611,16 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
   }
 
   Future<void> _switchMode(String mode) async {
-    if (_data?.mode == mode) return;
+    if (_data?.mode.toLowerCase() == mode) return;
     final ok = await _confirm(
       '切换模式',
       '将 OpenClash 切换为 ${_modeLabel(mode)}，现有连接会按新规则重新匹配。',
     );
-    if (!ok) return;
-    await _run(() => _service.setMode(mode));
+    if (!ok || !mounted) return;
+    await _run(
+      () => _service.setMode(mode),
+      toastMessage: '已切换为${_modeLabel(mode)}模式',
+    );
   }
 
   Future<void> _switchConfig(String name) async {
@@ -508,14 +629,15 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
       '切换配置',
       '将加载 $name 并重启 OpenClash。重启期间网络会短暂中断，外网访问也会断开数秒。',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     setState(() => _serviceBusy = true);
     try {
       await _service.switchConfig(name);
-      // The helper writes uci before restarting, so the new config is already
-      // the truth even while the core is still coming back up.
-      if (mounted) setState(() => _currentConfig = name);
+      if (!mounted) return;
+      setState(() => _currentConfig = name);
+      showILinkToast(context, '正在切换到 $name…');
       await Future<void>.delayed(const Duration(seconds: 5));
+      if (!mounted) return;
       await _refresh();
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
@@ -553,7 +675,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                 ),
               ),
               if (entry.active)
-                ILinkStatusPill('使用中')
+                const ILinkStatusPill('使用中')
               else
                 p.TextButton(
                   onPressed: _serviceBusy
@@ -575,7 +697,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
             ],
           ),
           if (percent != null) ...[
-            const SizedBox(height: 2),
+            const SizedBox(height: 4),
             p.LinearProgressIndicator(
               value: percent,
               minHeight: 6,
@@ -603,7 +725,10 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     try {
       final usage = await _service.subscription(entry.name);
       ref.read(iLinkProvider).cacheQuota(entry.name, usage);
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {});
+        showILinkToast(context, '已刷新 ${entry.name} 流量', isSuccess: true);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -611,41 +736,34 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     }
   }
 
-  /// Probes every node of the current config through a bounded worker pool.
-  /// Each result lands in the UI the moment its own probe returns, so nodes
-  /// light up one by one instead of all at once after the slowest finishes.
+  /// Uses the core's batch `/group/{name}/delay` endpoint per group instead of
+  /// firing 100+ individual node HTTP probes.
   Future<void> _testAll() async {
     final groups = _data?.groups ?? const [];
     if (groups.isEmpty || _testingAll) return;
     setState(() => _testingAll = true);
-    // Groups share nodes; test each address once.
-    final queue = List<String>.of({
-      for (final group in groups)
-        for (final node in group.nodes) node.name,
-    });
     try {
-      Future<void> worker() async {
-        while (queue.isNotEmpty) {
-          final node = queue.removeLast();
-          int delay;
-          try {
-            delay = await _service.testDelay(node);
-          } catch (_) {
-            delay = 0;
-          }
+      final ordered = orderedProxyGroups(groups);
+      for (final group in ordered) {
+        if (!mounted) return;
+        try {
+          final delays = await _service.testGroupDelay(group.name);
           if (!mounted) return;
-          setState(() => _delays[node] = delay == 0 ? -1 : delay);
+          setState(() {
+            for (final entry in delays.entries) {
+              _delays[entry.key] = entry.value <= 0 ? -1 : entry.value;
+            }
+          });
+        } catch (_) {
+          // Keep going for remaining groups.
         }
       }
-
-      await Future.wait([for (var i = 0; i < 6; i++) worker()]);
+      if (mounted) showILinkToast(context, '节点测速完成', isSuccess: true);
     } finally {
       if (mounted) setState(() => _testingAll = false);
     }
   }
 
-  /// Starts the core when the page could not reach it, then polls until the
-  /// controller answers; a stopped core was previously a dead end for the UI.
   Future<void> _startService() async {
     setState(() => _serviceBusy = true);
     try {
@@ -657,7 +775,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
           await _refresh();
           if (_data != null) return;
         } catch (_) {
-          // The core opens its controller a few seconds after init.d returns.
+          // Wait for controller socket to come up.
         }
       }
       if (mounted) {
@@ -681,11 +799,14 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
       op == 'stop' ? '停止后所有代理与透明代理规则失效，可能需要重启才能恢复。' : '$label 期间网络会短暂中断数秒。',
       destructive: op == 'stop',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     setState(() => _serviceBusy = true);
     try {
       await _service.service(op);
+      if (!mounted) return;
+      showILinkToast(context, '正在$label OpenClash…');
       await Future<void>.delayed(const Duration(seconds: 5));
+      if (!mounted) return;
       await _refresh();
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
@@ -700,77 +821,125 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     _ => '规则',
   };
 
-  Widget _buildConfig(OpenClashData data) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      ILinkCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('运行模式', style: p.AppTextStyle.headline.of(context)),
-            const SizedBox(height: 12),
-            p.SegmentedControl<String>(
-              segments: const [
-                ('rule', '规则'),
-                ('global', '全局'),
-                ('direct', '直连'),
-              ],
-              value: data.mode,
-              onChanged: _busy || _serviceBusy ? (_) {} : _switchMode,
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: p.OutlinedButton(
-                    onPressed: _serviceBusy
-                        ? null
-                        : () => _serviceAction(
-                            data.running ? 'restart' : 'start',
-                          ),
-                    child: Text(data.running ? '重启服务' : '启动服务'),
+  Widget _buildConfig(OpenClashData data) {
+    final normalizedMode = switch (data.mode.toLowerCase()) {
+      'global' => 'global',
+      'direct' => 'direct',
+      _ => 'rule',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ILinkCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('运行模式', style: p.AppTextStyle.headline.of(context)),
+              const SizedBox(height: 12),
+              p.SegmentedControl<String>(
+                segments: const [
+                  ('rule', '规则'),
+                  ('global', '全局'),
+                  ('direct', '直连'),
+                ],
+                value: normalizedMode,
+                onChanged: _busy || _serviceBusy ? (_) {} : _switchMode,
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: p.OutlinedButton(
+                      onPressed: _serviceBusy
+                          ? null
+                          : () => _serviceAction(
+                              data.running ? 'restart' : 'start',
+                            ),
+                      child: Text(data.running ? '重启服务' : '启动服务'),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: p.OutlinedButton(
-                    onPressed: _serviceBusy || !data.running
-                        ? null
-                        : () => _serviceAction('stop'),
-                    child: const Text('停止服务'),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: p.OutlinedButton(
+                      onPressed: _serviceBusy || !data.running
+                          ? null
+                          : () => _serviceAction('stop'),
+                      child: const Text('停止服务'),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-      ILinkCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('配置文件', style: p.AppTextStyle.headline.of(context)),
-            const SizedBox(height: 6),
-            Text(
-              '切换会重启 OpenClash，网络短暂中断。点右侧刷新可读取订阅流量。',
-              style: p.AppTextStyle.caption1
-                  .of(context)
-                  .copyWith(
-                    color: p.Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-            ),
-            const SizedBox(height: 10),
-            if (_configEntries.isEmpty)
-              Text('未发现配置文件', style: p.AppTextStyle.footnote.of(context))
-            else
-              for (final entry in _configEntries) _configRow(entry),
-            const SizedBox(height: 12),
-            ILinkKeyValue('累计下载', formatBytes(data.downloadTotal)),
-            ILinkKeyValue('累计上传', formatBytes(data.uploadTotal)),
-            ILinkKeyValue('混合端口', '${data.mixedPort}'),
-          ],
+        ILinkCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('配置文件', style: p.AppTextStyle.headline.of(context)),
+              const SizedBox(height: 6),
+              Text(
+                '切换会重启 OpenClash，网络短暂中断。点右侧刷新可读取订阅流量。',
+                style: p.AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(
+                      color: p.Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 10),
+              if (_configEntries.isEmpty)
+                Text('未发现配置文件', style: p.AppTextStyle.footnote.of(context))
+              else
+                for (final entry in _configEntries) _configRow(entry),
+              const SizedBox(height: 12),
+              ILinkKeyValue(
+                '累计下载',
+                formatBytes(data.downloadTotal),
+                tabular: true,
+              ),
+              ILinkKeyValue(
+                '累计上传',
+                formatBytes(data.uploadTotal),
+                tabular: true,
+              ),
+              ILinkKeyValue('混合端口', '${data.mixedPort}', tabular: true),
+            ],
+          ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
+}
+
+class _InlineStat extends StatelessWidget {
+  const _InlineStat({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = p.Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Text(
+          label,
+          style: p.AppTextStyle.caption2
+              .of(context)
+              .copyWith(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 4),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            style: p.AppTextStyle.headline
+                .of(context)
+                .copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+        ),
+      ],
+    );
+  }
 }
