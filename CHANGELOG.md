@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.3.0 — 2026-12-11
+
+架构原理文档补充、项目说明重构与 `arm64-v8a` 双变体构建工具链升级。**本版本 GitHub Release 仅提供功能说明与原理文档，不提供 APK 下载。**
+
+- **路由器直连 Captive Portal 原理文档**：
+  - 新增 [docs/campus_portal_auth_principle.md](docs/campus_portal_auth_principle.md)，系统整理在透明代理环境中基于 WAN 口直连（`--interface` + `--noproxy '*'`）实现 Portal 认证的状态机、双重 `encodeURIComponent` 提交规范、`0600` 凭据隔离及 3 分钟幂等保活设计原理（完全脱敏，不含具体学校标识、内网地址或特定客户端代码）。
+- **`README.md` 全面重构**：
+  - 同步补充 `v1.1.0` 至 `v1.3.0` 的全部功能说明（Liquid Glass、`ilinkd` 常驻网关与双端 `Range` 拖动、设备策略、规则回写、故障转移看门狗、USB 存储健康监测、日志与 WoL/端口转发、DDNSTO/TLS 证书守卫等），移除过时表述。
+- **`arm64-v8a` 单架构规范与双包构建脚本**：
+  - 统一客户端默认 Release 构建仅针对 `arm64-v8a` 架构；
+  - 新增 [tool/build_apks.ps1](tool/build_apks.ps1)，支持通过独立 `git worktree` 在同一构建流程中安全产出公开版 `public` 与本地私有分支 `private` 两份已校验签名的 `arm64-v8a` APK（存放于本地被忽略的 `dist/` 目录）。
+
 ## v1.2.0 — 2026-12-11
 
 路由器协同控制闭环、外接存储健康守护与运维救砖增强。**需要更新网关**（`v1.2.0` 新增 `ilink-action` 控制方法与网关路由）。

@@ -23,7 +23,7 @@ class ILinkSettingsPage extends ConsumerStatefulWidget {
 
 class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
   bool _confirmClear = false;
-  String _version = '1.2.0';
+  String _version = '1.3.0';
 
   @override
   void initState() {
