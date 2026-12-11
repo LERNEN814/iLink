@@ -340,7 +340,24 @@ local module_routes = {
     ["system/network-confirm"] = { module = "systeminfo", action = "network_confirm", method = "POST" },
     ["system/firmware"] = { module = "systeminfo", action = "firmware", method = "GET" },
     ["system/upgrade"] = { module = "systeminfo", action = "upgrade", method = "POST" },
-    ["system/upgrade-status"] = { module = "systeminfo", action = "upgrade_status", method = "GET" }
+    ["system/upgrade-status"] = { module = "systeminfo", action = "upgrade_status", method = "GET" },
+    ["system/service-control"] = { module = "systeminfo", action = "service_control", method = "POST" },
+    ["system/logs"] = { module = "systeminfo", action = "logs", method = "POST" },
+    ["system/wol"] = { module = "systeminfo", action = "wol", method = "POST" },
+    ["system/ports"] = { module = "systeminfo", action = "ports", method = "GET" },
+    ["system/tunnel-cert"] = { module = "systeminfo", action = "tunnel_cert", method = "GET" },
+    ["system/client-policies"] = { module = "systeminfo", action = "client_policies", method = "GET" },
+    ["system/client-policy"] = { module = "systeminfo", action = "client_policy", method = "POST" },
+    ["files/disk-health"] = { module = "files", action = "disk_health", method = "GET" },
+    ["files/disk-action"] = { module = "files", action = "disk_action", method = "POST" },
+    ["openclash/rules"] = { module = "openclash", action = "rules", method = "GET" },
+    ["openclash/rule-action"] = { module = "openclash", action = "rule_action", method = "POST" },
+    ["openclash/import-config"] = { module = "openclash", action = "import_config", method = "POST" },
+    ["openclash/delete-config"] = { module = "openclash", action = "delete_config", method = "POST" },
+    ["openclash/logs"] = { module = "openclash", action = "logs", method = "GET" },
+    ["openclash/failover"] = { module = "openclash", action = "failover", method = "POST" },
+    ["openclash/watchdog"] = { module = "openclash", action = "watchdog_status", method = "GET" },
+    ["openclash/watchdog-set"] = { module = "openclash", action = "set_watchdog", method = "POST" }
 }
 
 local query_value = urlcode.query_value

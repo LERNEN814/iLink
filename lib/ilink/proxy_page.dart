@@ -40,6 +40,12 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
   String _currentConfig = '';
   bool _serviceBusy = false;
   bool _testingAll = false;
+  bool _failoverBusy = false;
+  WatchdogStatus? _watchdog;
+  List<OpenClashRule> _rules = const [];
+  List<String> _ocLogs = const [];
+  bool _logsExpanded = false;
+  bool _logsLoading = false;
 
   @override
   void initState() {
@@ -57,9 +63,26 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
       _loading = false;
       unawaited(_loadConfigs());
       if (_tab == 1) unawaited(_loadConnectionsIfNeeded());
+      unawaited(_loadControlExtras());
       return;
     }
     unawaited(_refresh());
+  }
+
+  Future<void> _loadControlExtras() async {
+    try {
+      final results = await Future.wait([
+        _service.rules(),
+        _service.watchdogStatus(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _rules = results[0] as List<OpenClashRule>;
+        _watchdog = results[1] as WatchdogStatus;
+      });
+    } catch (_) {
+      // Optional v1.2 endpoints stay silent when running against older gateways.
+    }
   }
 
   Future<void> _loadConfigs() async {
@@ -101,6 +124,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
         _error = null;
       });
       if (_tab == 1) await _loadConnectionsIfNeeded(force: true);
+      unawaited(_loadControlExtras());
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -347,6 +371,48 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
           ),
         ),
         const SizedBox(height: 12),
+        ILinkInsetRow(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: p.OutlinedButton(
+                      onPressed: _failoverBusy
+                          ? null
+                          : () => _runFailover(group.name),
+                      child: Text(_failoverBusy ? '巡检中…' : '立即巡检降级'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: p.OutlinedButton(
+                      onPressed: () => _toggleWatchdog(group.name),
+                      child: Text(
+                        _watchdog?.enabled == true ? '自动巡检：已开' : '自动巡检：关闭',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_watchdog != null && _watchdog!.history.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                for (final line in _watchdog!.history.reversed.take(3))
+                  Text(
+                    line,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: p.AppTextStyle.caption2
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
+                  ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         ILinkCard(
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           child: Row(
@@ -567,6 +633,12 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                       ),
                     ),
                     p.TextButton(
+                      onPressed: _busy || connection.host.isEmpty
+                          ? null
+                          : () => _showRuleDialog(connection.host),
+                      child: const Text('规则'),
+                    ),
+                    p.TextButton(
                       onPressed: _busy
                           ? null
                           : () => _run(
@@ -683,6 +755,13 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                       : () => _switchConfig(entry.name),
                   child: const Text('切换'),
                 ),
+              if (!entry.active)
+                p.TextButton(
+                  onPressed: _serviceBusy
+                      ? null
+                      : () => _deleteConfig(entry.name),
+                  child: Text('删除', style: TextStyle(color: scheme.error)),
+                ),
               p.IconButton(
                 tooltip: '刷新流量',
                 onPressed: loading ? null : () => _refreshUsage(entry),
@@ -761,6 +840,225 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
       if (mounted) showILinkToast(context, '节点测速完成', isSuccess: true);
     } finally {
       if (mounted) setState(() => _testingAll = false);
+    }
+  }
+
+  Future<void> _runFailover(String groupName) async {
+    if (_failoverBusy) return;
+    setState(() => _failoverBusy = true);
+    try {
+      final res = await _service.failover(group: groupName);
+      await _loadControlExtras();
+      if (res.switched) await _refresh();
+      if (!mounted) return;
+      final msg = res.switched
+          ? '已将 ${res.group} 从 ${res.from} 切换至 ${res.to} (${res.delay}ms)'
+          : (res.message?.isNotEmpty == true
+                ? res.message!
+                : '${res.group} 当前节点 ${res.current} 正常 (${res.delay}ms)');
+      showILinkToast(context, msg, isSuccess: true);
+    } catch (error) {
+      if (mounted) showILinkToast(context, error.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _failoverBusy = false);
+    }
+  }
+
+  Future<void> _toggleWatchdog(String groupName) async {
+    final nextEnabled = !(_watchdog?.enabled ?? false);
+    try {
+      final status = await _service.setWatchdog(
+        enabled: nextEnabled,
+        group: groupName,
+      );
+      if (!mounted) return;
+      setState(() => _watchdog = status);
+      showILinkToast(
+        context,
+        status.enabled ? '已开启 5 分钟自动巡检降级 (${status.group})' : '已关闭自动巡检降级',
+        isSuccess: true,
+      );
+    } catch (error) {
+      if (mounted) showILinkToast(context, error.toString(), isError: true);
+    }
+  }
+
+  Future<void> _showRuleDialog(String rawHost) async {
+    final target = rawHost.split(':').first.trim();
+    if (target.isEmpty) return;
+    await p.showFloatingDialog<void>(
+      context: context,
+      child: p.AlertDialog(
+        title: '改写分流规则',
+        actions: [
+          p.TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              unawaited(_applyRule(target, 'direct'));
+            },
+            child: const Text('强制直连'),
+          ),
+          p.TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              unawaited(_applyRule(target, 'proxy'));
+            },
+            child: const Text('走最终出口'),
+          ),
+          p.TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              unawaited(_applyRule(target, 'reject'));
+            },
+            child: const Text('拦截阻断'),
+          ),
+          p.TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+        child: Text('目标：$target\n写入自定义规则后将断开当前匹配连接；如需长期全局接管可在配置页重启 OpenClash。'),
+      ),
+    );
+  }
+
+  Future<void> _applyRule(String target, String action) async {
+    try {
+      final res = await _service.ruleAction(target: target, action: action);
+      if (!mounted) return;
+      setState(() => _rules = res.rules);
+      if (_tab == 1) await _loadConnectionsIfNeeded(force: true);
+      if (!mounted) return;
+      showILinkToast(
+        context,
+        action == 'remove'
+            ? '已移除规则：$target'
+            : (res.reloadRecommended ? '已写入规则（重启 OpenClash 后全面生效）' : '规则已更新'),
+        isSuccess: true,
+      );
+    } catch (error) {
+      if (mounted) showILinkToast(context, error.toString(), isError: true);
+    }
+  }
+
+  Future<void> _showImportDialog() async {
+    final nameCtrl = TextEditingController();
+    final urlCtrl = TextEditingController();
+    var autoUpdate = false;
+    var importing = false;
+    try {
+      await p.showFloatingDialog<void>(
+        context: context,
+        child: StatefulBuilder(
+          builder: (dialogContext, setDialogState) => p.AlertDialog(
+            title: '导入订阅配置',
+            actions: [
+              p.TextButton(
+                onPressed: importing
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(),
+                child: const Text('取消'),
+              ),
+              p.TextButton(
+                onPressed: importing
+                    ? null
+                    : () async {
+                        final name = nameCtrl.text.trim();
+                        final url = urlCtrl.text.trim();
+                        if (name.isEmpty || !url.startsWith('https://')) {
+                          showILinkToast(
+                            context,
+                            '请输入英文配置名与 https:// 订阅地址',
+                            isError: true,
+                          );
+                          return;
+                        }
+                        setDialogState(() => importing = true);
+                        try {
+                          await _service.importConfig(
+                            name: name,
+                            url: url,
+                            autoUpdate: autoUpdate,
+                          );
+                          if (dialogContext.mounted) {
+                            Navigator.of(dialogContext).pop();
+                          }
+                          await _refresh();
+                          if (mounted) {
+                            showILinkToast(
+                              context,
+                              '已导入 $name.yaml',
+                              isSuccess: true,
+                            );
+                          }
+                        } catch (error) {
+                          setDialogState(() => importing = false);
+                          if (mounted) {
+                            showILinkToast(
+                              context,
+                              error.toString(),
+                              isError: true,
+                            );
+                          }
+                        }
+                      },
+                child: Text(importing ? '导入中…' : '导入'),
+              ),
+            ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                p.TextFormField(
+                  controller: nameCtrl,
+                  decoration: const p.InputDecoration(
+                    hintText: '配置名（字母/数字/-/_，如 my_sub）',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                p.TextFormField(
+                  controller: urlCtrl,
+                  decoration: const p.InputDecoration(
+                    hintText: 'https:// 订阅链接',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                p.SegmentedControl<bool>(
+                  segments: const [(false, '仅单次导入'), (true, '加入自动更新')],
+                  value: autoUpdate,
+                  onChanged: (v) => setDialogState(() => autoUpdate = v),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      nameCtrl.dispose();
+      urlCtrl.dispose();
+    }
+  }
+
+  Future<void> _deleteConfig(String name) async {
+    final ok = await _confirm(
+      '删除配置文件',
+      '将从路由器删除 $name 并移除同名自动更新订阅，此操作不可撤销。',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    await _run(() => _service.deleteConfig(name), toastMessage: '已删除 $name');
+  }
+
+  Future<void> _loadOcLogs() async {
+    if (_logsLoading) return;
+    setState(() => _logsLoading = true);
+    try {
+      final lines = await _service.logs();
+      if (mounted) setState(() => _ocLogs = lines);
+    } catch (error) {
+      if (mounted) showILinkToast(context, error.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _logsLoading = false);
     }
   }
 
@@ -876,7 +1174,20 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('配置文件', style: p.AppTextStyle.headline.of(context)),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '配置文件',
+                      style: p.AppTextStyle.headline.of(context),
+                    ),
+                  ),
+                  p.TextButton(
+                    onPressed: _serviceBusy ? null : _showImportDialog,
+                    child: const Text('+ 导入订阅'),
+                  ),
+                ],
+              ),
               const SizedBox(height: 6),
               Text(
                 '切换会重启 OpenClash，网络短暂中断。点右侧刷新可读取订阅流量。',
@@ -903,6 +1214,115 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                 tabular: true,
               ),
               ILinkKeyValue('混合端口', '${data.mixedPort}', tabular: true),
+            ],
+          ),
+        ),
+        ILinkCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '自定义分流规则 (${_rules.length})',
+                      style: p.AppTextStyle.headline.of(context),
+                    ),
+                  ),
+                  if (_rules.isNotEmpty)
+                    p.TextButton(
+                      onPressed: _serviceBusy
+                          ? null
+                          : () => _serviceAction('restart'),
+                      child: const Text('重启应用'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (_rules.isEmpty)
+                Text(
+                  '可在「连接」列表中点击任意连接的「规则」快速添加直连/代理/阻断规则。',
+                  style: p.AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(
+                        color: p.Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                )
+              else
+                for (final rule in _rules)
+                  ILinkInsetRow(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                rule.target,
+                                style: p.AppTextStyle.subheadline.of(
+                                  context,
+                                  emphasized: true,
+                                ),
+                              ),
+                              Text(
+                                '${rule.kind.toUpperCase()} · ${rule.actionLabel}',
+                                style: p.AppTextStyle.caption1
+                                    .of(context)
+                                    .copyWith(
+                                      color: p.Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        p.TextButton(
+                          onPressed: () => _applyRule(rule.target, 'remove'),
+                          child: const Text('移除'),
+                        ),
+                      ],
+                    ),
+                  ),
+            ],
+          ),
+        ),
+        ILinkExpandableCard(
+          title: '内核日志',
+          summary: _ocLogs.isEmpty ? '点击展开读取' : '${_ocLogs.length} 行',
+          expanded: _logsExpanded,
+          onToggle: () {
+            final opening = !_logsExpanded;
+            setState(() => _logsExpanded = opening);
+            if (opening) _loadOcLogs();
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  p.TextButton(
+                    onPressed: _logsLoading ? null : _loadOcLogs,
+                    child: Text(_logsLoading ? '读取中…' : '刷新日志'),
+                  ),
+                ],
+              ),
+              if (_ocLogs.isEmpty)
+                const Text('暂无日志')
+              else
+                p.SelectionArea(
+                  child: Text(
+                    _ocLogs.join('\n'),
+                    style: p.AppTextStyle.caption2
+                        .of(context)
+                        .copyWith(fontFamily: 'monospace', height: 1.4),
+                  ),
+                ),
             ],
           ),
         ),

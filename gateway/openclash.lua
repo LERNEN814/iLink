@@ -1,4 +1,5 @@
 -- Fixed Mihomo endpoints. The controller secret never leaves the router.
+package.path = "/usr/lib/ilink/?.lua;" .. package.path
 local json = require "luci.jsonc"
 local nixio = require "nixio"
 local fs = require "nixio.fs"
@@ -298,6 +299,182 @@ function M.close(body)
     if not valid_connection(body.id) then error("invalid connection id") end
     request("DELETE", "/connections/" .. body.id)
     return { closed = true }
+end
+
+function M.rules()
+    return action("openclash-rules", { sample = false })
+end
+
+function M.rule_action(body)
+    if type(body) ~= "table" then error("invalid body") end
+    local target = tostring(body.target or "")
+    local res = action("openclash-rule", {
+        target = target,
+        action = tostring(body.action or ""),
+        group = tostring(body.group or "🎯 最终出口"),
+    })
+    if res.error then error(res.error) end
+
+    -- Evict matching active connections so new rules take effect cleanly.
+    local clean_target = target:gsub("^%s+", ""):gsub("%s+$", ""):gsub(":%d+$", ""):lower()
+    if clean_target ~= "" then
+        local ok_c, conns = pcall(request, "GET", "/connections")
+        if ok_c and type(conns) == "table" then
+            for _, item in ipairs(conns.connections or {}) do
+                local meta = type(item.metadata) == "table" and item.metadata or {}
+                local h = tostring(meta.host or ""):lower()
+                local dip = tostring(meta.destinationIP or "")
+                if (h == clean_target or dip == clean_target) and valid_connection(item.id) then
+                    pcall(request, "DELETE", "/connections/" .. item.id)
+                end
+            end
+        end
+    end
+
+    if body.reload == true then
+        action("openclash", { op = "restart" })
+        res.reloaded = true
+    end
+    return res
+end
+
+function M.import_config(body)
+    if type(body) ~= "table" then error("invalid body") end
+    local res = action("openclash-import", {
+        name = tostring(body.name or ""),
+        url = tostring(body.url or ""),
+        autoUpdate = body.autoUpdate == true,
+    })
+    if res.error then error(res.error) end
+    return res
+end
+
+function M.delete_config(body)
+    if type(body) ~= "table" then error("invalid body") end
+    local res = action("openclash-delete", { name = tostring(body.name or "") })
+    if res.error then error(res.error) end
+    return res
+end
+
+function M.logs(body)
+    return action("openclash-logs", {
+        lines = tonumber(type(body) == "table" and body.lines or 60) or 60,
+    })
+end
+
+function M.watchdog_status()
+    return action("openclash-watchdog", { action = "status", enabled = false, group = "" })
+end
+
+function M.set_watchdog(body)
+    if type(body) ~= "table" then error("invalid body") end
+    return action("openclash-watchdog", {
+        action = "set",
+        enabled = body.enabled == true,
+        group = tostring(body.group or "🎯 最终出口"),
+    })
+end
+
+local function append_failover_log(line)
+    local raw = fs.readfile("/tmp/ilink-failover.log") or ""
+    local lines = {}
+    for item in raw:gmatch("[^\r\n]+") do
+        lines[#lines + 1] = item
+        if #lines >= 39 then table.remove(lines, 1) end
+    end
+    lines[#lines + 1] = line
+    fs.writefile("/tmp/ilink-failover.log", table.concat(lines, "\n") .. "\n")
+end
+
+function M.failover(body)
+    local requested = type(body) == "table" and body.group or nil
+    local groups = M.groups().groups or {}
+    local target_group
+    for _, g in ipairs(groups) do
+        if requested and g.name == requested then
+            target_group = g
+            break
+        end
+    end
+    if not target_group then
+        for _, g in ipairs(groups) do
+            if g.name:find("最终出口", 1, true) then
+                target_group = g
+                break
+            end
+        end
+    end
+    if not target_group then
+        for _, g in ipairs(groups) do
+            if g.type == "Selector" and g.name ~= "GLOBAL" then
+                target_group = g
+                break
+            end
+        end
+    end
+    if not target_group then error("no proxy group found") end
+
+    local gname = target_group.name
+    local current = target_group.now or ""
+    if current ~= "" and current ~= "DIRECT" and current ~= "REJECT" then
+        local ok_d, d = pcall(request, "GET",
+            "/proxies/" .. urlcode.escape(current) ..
+            "/delay?timeout=5000&url=" .. urlcode.escape("http://www.gstatic.com/generate_204"))
+        local delay = ok_d and type(d) == "table" and tonumber(d.delay) or 0
+        if delay and delay > 0 and delay <= 2500 then
+            return {
+                checked = true,
+                switched = false,
+                group = gname,
+                current = current,
+                delay = delay,
+            }
+        end
+    end
+
+    local ok_gd, gd = pcall(M.group_delay, { group = gname })
+    local delays = ok_gd and type(gd) == "table" and gd.delays or {}
+    local best_name, best_delay
+    for _, node in ipairs(target_group.nodes or {}) do
+        local n = node.name
+        if n ~= current and n ~= "DIRECT" and n ~= "REJECT" and n ~= "PASS" then
+            local d = tonumber(delays[n]) or 0
+            if d > 0 and (not best_delay or d < best_delay) then
+                best_name, best_delay = n, d
+            end
+        end
+    end
+    if not best_name then
+        return {
+            checked = true,
+            switched = false,
+            group = gname,
+            current = current,
+            delay = 0,
+            message = "未找到可用的更优备选节点",
+        }
+    end
+
+    M.select({ group = gname, proxy = best_name })
+    append_failover_log(os.date("%Y-%m-%d %H:%M:%S") .. " " .. gname .. ": " .. current .. " -> " .. best_name .. " (" .. tostring(best_delay) .. "ms)")
+    return {
+        checked = true,
+        switched = true,
+        group = gname,
+        from = current,
+        to = best_name,
+        delay = best_delay,
+    }
+end
+
+if type(arg) == "table" and arg[1] == "--watchdog" then
+    local raw = fs.readfile("/etc/ilink/watchdog.json")
+    if raw then
+        local ok, cfg = pcall(json.parse, raw)
+        if ok and type(cfg) == "table" and cfg.enabled == true then
+            pcall(M.failover, { group = cfg.group })
+        end
+    end
 end
 
 return M

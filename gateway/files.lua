@@ -389,5 +389,27 @@ function M.upload(body)
     return { uploaded = true, size = stat.size }
 end
 
+function M.disk_health()
+    local connection = require("ubus").connect()
+    if not connection then error("ubus unavailable") end
+    local result, code = connection:call("ilink-action", "disk-health", { sample = false })
+    connection:close()
+    if not result or (code and code ~= 0) then error("helper rejected the request") end
+    return result
+end
+
+function M.disk_action(body)
+    local op = type(body) == "table" and tostring(body.op or "") or ""
+    if op ~= "unmount" and op ~= "remount" and op ~= "standby" then
+        error("invalid disk operation")
+    end
+    local connection = require("ubus").connect()
+    if not connection then error("ubus unavailable") end
+    local result, code = connection:call("ilink-action", "disk-action", { op = op })
+    connection:close()
+    if not result or (code and code ~= 0) then error("helper rejected the request") end
+    return result
+end
+
 M.canonical = canonical
 return M

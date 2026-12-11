@@ -8,6 +8,7 @@ import 'package:prism_ui/prism_ui.dart' as p;
 import 'package:luci_mobile/ilink/ilink_controller.dart';
 import 'package:luci_mobile/ilink/ilink_glass.dart';
 import 'package:luci_mobile/ilink/ilink_network_rollback.dart';
+import 'package:luci_mobile/ilink/ilink_ops.dart';
 import 'package:luci_mobile/ilink/ilink_theme.dart';
 import 'package:luci_mobile/ilink/ilink_widgets.dart';
 
@@ -22,7 +23,7 @@ class ILinkSettingsPage extends ConsumerStatefulWidget {
 
 class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
   bool _confirmClear = false;
-  String _version = '1.1.0';
+  String _version = '1.2.0';
 
   @override
   void initState() {
@@ -95,6 +96,8 @@ class _ILinkSettingsPageState extends ConsumerState<ILinkSettingsPage> {
             ],
           ),
         ),
+        const ILinkSectionTitle('隧道与证书守护'),
+        const ILinkTunnelCertCard(),
         const ILinkSectionTitle('网络配置回滚'),
         const ILinkNetworkRollbackCard(),
         const ILinkSectionTitle('外观'),

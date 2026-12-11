@@ -5,18 +5,20 @@ local sys = require "luci.sys"
 local M = {}
 
 local SERVICES = {
-    { id = "openclash", process = "clash", label = "OpenClash" },
-    { id = "alist", process = "alist", label = "AList" },
-    { id = "aria2", process = "aria2c", label = "Aria2" },
-    { id = "qbittorrent", process = "qbittorrent-nox", label = "qBittorrent" },
-    { id = "fastnet", process = "FastNet", label = "FastNet" },
-    { id = "ddnsto", process = "ddnsto", label = "DDNSTO" }
+    { id = "openclash", procs = { "clash" }, label = "OpenClash" },
+    { id = "alist", procs = { "alist" }, label = "AList" },
+    { id = "aria2", procs = { "aria2c" }, label = "Aria2" },
+    { id = "qbittorrent", procs = { "qbittorrent-nox" }, label = "qBittorrent" },
+    { id = "fastnet", procs = { "FastNet" }, label = "FastNet" },
+    { id = "ddnsto", procs = { "ddnsto", "ddnstod" }, label = "DDNSTO" }
 }
 
 -- Single-pass /proc scan replaces six sequential `pidof` subshell forks.
 local function running_processes()
     local wanted = {}
-    for _, s in ipairs(SERVICES) do wanted[s.process] = false end
+    for _, s in ipairs(SERVICES) do
+        for _, p in ipairs(s.procs) do wanted[p] = false end
+    end
     local dir = fs.dir("/proc")
     if not dir then return wanted end
     for name in dir do
@@ -45,10 +47,14 @@ function M.services()
     local active = running_processes()
     local result = {}
     for _, service in ipairs(SERVICES) do
+        local is_up = false
+        for _, p in ipairs(service.procs) do
+            if active[p] == true then is_up = true; break end
+        end
         result[#result + 1] = {
             id = service.id,
             label = service.label,
-            running = active[service.process] == true
+            running = is_up
         }
     end
     return { services = result }
@@ -130,6 +136,48 @@ end
 
 function M.network_confirm()
     return helper("network-confirm", { sample = false })
+end
+
+function M.service_control(body)
+    return helper("service-control", {
+        id = type(body) == "table" and body.id or "",
+        op = type(body) == "table" and body.op or "",
+    })
+end
+
+function M.logs(body)
+    return helper("logs", {
+        filter = type(body) == "table" and body.filter or "all",
+        lines = tonumber(type(body) == "table" and body.lines or 80) or 80,
+    })
+end
+
+function M.wol(body)
+    return helper("wol", {
+        mac = type(body) == "table" and body.mac or "",
+        iface = type(body) == "table" and body.iface or "br-lan",
+    })
+end
+
+function M.ports()
+    return helper("ports", { sample = false })
+end
+
+function M.tunnel_cert()
+    return helper("tunnel-cert", { sample = false })
+end
+
+function M.client_policies()
+    return helper("client-policies", { sample = false })
+end
+
+function M.client_policy(body)
+    return helper("client-policy", {
+        ip = type(body) == "table" and body.ip or "",
+        mac = type(body) == "table" and body.mac or "",
+        policy = type(body) == "table" and body.policy or "default",
+        limitMbps = math.floor(tonumber(type(body) == "table" and body.limitMbps or 0) or 0),
+    })
 end
 
 function M.firmware()

@@ -38,6 +38,12 @@ local FAST_ROUTES = {
     ["/v1/openclash/status"] = true,
     ["/v1/openclash/select"] = true,
     ["/v1/openclash/mode"] = true,
+    ["/v1/openclash/rules"] = true,
+    ["/v1/openclash/logs"] = true,
+    ["/v1/openclash/watchdog"] = true,
+    ["/v1/system/ports"] = true,
+    ["/v1/system/tunnel-cert"] = true,
+    ["/v1/system/client-policies"] = true,
 }
 
 local LARGE_JSON_ROUTES = {

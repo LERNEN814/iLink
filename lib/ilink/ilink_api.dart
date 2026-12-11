@@ -336,6 +336,11 @@ class ILinkGatewayClient {
                 ? const Duration(seconds: 60)
                 : route == 'v1/openclash/ipcheck' ||
                       route == 'v1/openclash/group-delay' ||
+                      route == 'v1/openclash/import-config' ||
+                      route == 'v1/openclash/failover' ||
+                      route == 'v1/files/disk-health' ||
+                      route == 'v1/files/disk-action' ||
+                      route == 'v1/system/service-control' ||
                       route == 'v1/system/exec'
                 ? const Duration(seconds: 35)
                 : const Duration(seconds: 15),

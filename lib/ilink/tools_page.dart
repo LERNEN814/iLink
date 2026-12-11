@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:prism_ui/icons/icons.dart' as icons;
 import 'package:prism_ui/prism_ui.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:luci_mobile/ilink/ilink_controller.dart';
@@ -11,8 +12,10 @@ import 'package:luci_mobile/ilink/ilink_feature_models.dart';
 import 'package:luci_mobile/ilink/ilink_glass.dart';
 import 'package:luci_mobile/ilink/ilink_models.dart';
 import 'package:luci_mobile/ilink/ilink_notifications.dart';
+import 'package:luci_mobile/ilink/ilink_ops.dart';
 import 'package:luci_mobile/ilink/ilink_settings.dart';
 import 'package:luci_mobile/ilink/ilink_terminal.dart';
+import 'package:luci_mobile/ilink/ilink_theme.dart';
 import 'package:luci_mobile/ilink/ilink_widgets.dart';
 
 class ToolsPage extends ConsumerStatefulWidget {
@@ -131,6 +134,26 @@ class _ToolsState extends ConsumerState<ToolsPage> {
     await Navigator.of(context).push(
       p.CardPageRoute<void>(
         builder: (_) => ILinkTerminalPage(
+          service: SystemInfoService(ref.read(iLinkProvider).client),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLogs() async {
+    await Navigator.of(context).push(
+      p.CardPageRoute<void>(
+        builder: (_) => ILinkLogViewerPage(
+          service: SystemInfoService(ref.read(iLinkProvider).client),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openPorts() async {
+    await Navigator.of(context).push(
+      p.CardPageRoute<void>(
+        builder: (_) => ILinkPortsPage(
           service: SystemInfoService(ref.read(iLinkProvider).client),
         ),
       ),
@@ -475,6 +498,64 @@ class _ToolsState extends ConsumerState<ToolsPage> {
         ILinkSettingsBar(onTap: () => openSettings(context)),
         const ILinkSectionTitle('终端'),
         ILinkTerminalTile(onTap: _openTerminal),
+        const ILinkSectionTitle('运维与诊断'),
+        ILinkCard(
+          onTap: _openLogs,
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('系统日志', style: p.AppTextStyle.headline.of(context)),
+                    const SizedBox(height: 2),
+                    Text(
+                      '按服务过滤 logread 日志，支持一键复制排查',
+                      style: p.AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              icons.GlyphIcon(
+                ILinkGlyphs.chevronForward,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+        ILinkCard(
+          onTap: _openPorts,
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '端口转发与唤醒 (WoL)',
+                      style: p.AppTextStyle.headline.of(context),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '查看防火墙转发、UPnP 动态映射与发送网络唤醒包',
+                      style: p.AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              icons.GlyphIcon(
+                ILinkGlyphs.chevronForward,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
         const ILinkSectionTitle('下载'),
         ILinkCard(
           child: Column(

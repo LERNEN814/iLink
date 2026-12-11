@@ -493,3 +493,301 @@ class StorageState {
   final int total;
   final int available;
 }
+
+class ClientPolicy {
+  const ClientPolicy({
+    required this.ip,
+    this.mac = '',
+    required this.policy,
+    this.limitMbps = 0,
+  });
+
+  factory ClientPolicy.fromJson(Map<String, dynamic> json) => ClientPolicy(
+    ip: json['ip']?.toString() ?? '',
+    mac: json['mac']?.toString() ?? '',
+    policy: json['policy']?.toString() ?? 'default',
+    limitMbps: (json['limitMbps'] as num?)?.toInt() ?? 0,
+  );
+
+  final String ip;
+  final String mac;
+  final String policy;
+  final int limitMbps;
+
+  String get policyLabel => switch (policy) {
+    'direct' => '强制直连',
+    'proxy' => '强制代理',
+    'block' => '已断网',
+    _ => '默认',
+  };
+
+  String get badgeText {
+    final parts = <String>[
+      if (policy != 'default') policyLabel,
+      if (limitMbps > 0 && policy != 'block') '限速 ${limitMbps}M',
+    ];
+    return parts.join(' · ');
+  }
+}
+
+class OpenClashRule {
+  const OpenClashRule({
+    required this.target,
+    required this.kind,
+    required this.action,
+    this.group,
+  });
+
+  factory OpenClashRule.fromJson(Map<String, dynamic> json) => OpenClashRule(
+    target: json['target']?.toString() ?? '',
+    kind: json['kind']?.toString() ?? 'domain',
+    action: json['action']?.toString() ?? 'direct',
+    group: json['group']?.toString(),
+  );
+
+  final String target;
+  final String kind;
+  final String action;
+  final String? group;
+
+  String get actionLabel => switch (action) {
+    'direct' => '直连',
+    'reject' => '阻断',
+    _ => group?.isNotEmpty == true ? group! : '走代理',
+  };
+}
+
+class FailoverResult {
+  const FailoverResult({
+    required this.checked,
+    required this.switched,
+    required this.group,
+    this.current = '',
+    this.from = '',
+    this.to = '',
+    this.delay = 0,
+    this.message,
+  });
+
+  factory FailoverResult.fromJson(Map<String, dynamic> json) => FailoverResult(
+    checked: json['checked'] == true,
+    switched: json['switched'] == true,
+    group: json['group']?.toString() ?? '',
+    current: json['current']?.toString() ?? '',
+    from: json['from']?.toString() ?? '',
+    to: json['to']?.toString() ?? '',
+    delay: (json['delay'] as num?)?.toInt() ?? 0,
+    message: json['message']?.toString(),
+  );
+
+  final bool checked;
+  final bool switched;
+  final String group;
+  final String current;
+  final String from;
+  final String to;
+  final int delay;
+  final String? message;
+}
+
+class WatchdogStatus {
+  const WatchdogStatus({
+    required this.enabled,
+    required this.group,
+    required this.history,
+  });
+
+  factory WatchdogStatus.fromJson(Map<String, dynamic> json) => WatchdogStatus(
+    enabled: json['enabled'] == true,
+    group: json['group']?.toString() ?? '🎯 最终出口',
+    history: (json['history'] as List? ?? const []).map((e) => '$e').toList(),
+  );
+
+  final bool enabled;
+  final String group;
+  final List<String> history;
+}
+
+class DiskHealth {
+  const DiskHealth({
+    required this.mounted,
+    required this.root,
+    this.device = '',
+    this.blockDevice = '',
+    this.fsType = '',
+    this.readOnly = false,
+    this.model = '',
+    this.rotational,
+    this.capacityBytes = 0,
+    this.total = 0,
+    this.available = 0,
+    this.reads = 0,
+    this.writes = 0,
+    this.bytesRead = 0,
+    this.bytesWritten = 0,
+    this.smartSupported = false,
+    this.health = 'UNSUPPORTED',
+    this.temperature,
+    this.powerOnHours,
+    this.smartNote,
+  });
+
+  factory DiskHealth.fromJson(Map<String, dynamic> json) {
+    final io = json['io'] as Map? ?? const {};
+    return DiskHealth(
+      mounted: json['mounted'] == true,
+      root: json['root']?.toString() ?? '/mnt/data_sdb1',
+      device: json['device']?.toString() ?? '',
+      blockDevice: json['blockDevice']?.toString() ?? '',
+      fsType: json['fsType']?.toString() ?? '',
+      readOnly: json['readOnly'] == true,
+      model: json['model']?.toString() ?? '',
+      rotational: json['rotational'] as bool?,
+      capacityBytes: (json['capacityBytes'] as num?)?.toInt() ?? 0,
+      total: (json['total'] as num?)?.toInt() ?? 0,
+      available: (json['available'] as num?)?.toInt() ?? 0,
+      reads: (io['reads'] as num?)?.toInt() ?? 0,
+      writes: (io['writes'] as num?)?.toInt() ?? 0,
+      bytesRead: (io['bytesRead'] as num?)?.toInt() ?? 0,
+      bytesWritten: (io['bytesWritten'] as num?)?.toInt() ?? 0,
+      smartSupported: json['smartSupported'] == true,
+      health: json['health']?.toString() ?? 'UNSUPPORTED',
+      temperature: (json['temperature'] as num?)?.toInt(),
+      powerOnHours: (json['powerOnHours'] as num?)?.toInt(),
+      smartNote: json['smartNote']?.toString(),
+    );
+  }
+
+  final bool mounted;
+  final String root;
+  final String device;
+  final String blockDevice;
+  final String fsType;
+  final bool readOnly;
+  final String model;
+  final bool? rotational;
+  final int capacityBytes;
+  final int total;
+  final int available;
+  final int reads;
+  final int writes;
+  final int bytesRead;
+  final int bytesWritten;
+  final bool smartSupported;
+  final String health;
+  final int? temperature;
+  final int? powerOnHours;
+  final String? smartNote;
+}
+
+class PortRedirect {
+  const PortRedirect({
+    required this.name,
+    required this.proto,
+    this.srcPort = '',
+    this.destIp = '',
+    this.destPort = '',
+    this.enabled = true,
+  });
+
+  factory PortRedirect.fromJson(Map<String, dynamic> json) => PortRedirect(
+    name: json['name']?.toString() ?? '',
+    proto: json['proto']?.toString() ?? 'tcp+udp',
+    srcPort: json['srcPort']?.toString() ?? '',
+    destIp: json['destIp']?.toString() ?? '',
+    destPort: json['destPort']?.toString() ?? '',
+    enabled: json['enabled'] != false,
+  );
+
+  final String name;
+  final String proto;
+  final String srcPort;
+  final String destIp;
+  final String destPort;
+  final bool enabled;
+}
+
+class UpnpLease {
+  const UpnpLease({
+    required this.proto,
+    required this.extPort,
+    required this.destIp,
+    required this.intPort,
+    this.desc = '',
+  });
+
+  factory UpnpLease.fromJson(Map<String, dynamic> json) => UpnpLease(
+    proto: json['proto']?.toString() ?? '',
+    extPort: json['extPort']?.toString() ?? '',
+    destIp: json['destIp']?.toString() ?? '',
+    intPort: json['intPort']?.toString() ?? '',
+    desc: json['desc']?.toString() ?? '',
+  );
+
+  final String proto;
+  final String extPort;
+  final String destIp;
+  final String intPort;
+  final String desc;
+}
+
+class PortsOverview {
+  const PortsOverview({required this.redirects, required this.upnp});
+
+  factory PortsOverview.fromJson(Map<String, dynamic> json) => PortsOverview(
+    redirects: (json['redirects'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => PortRedirect.fromJson(Map<String, dynamic>.from(e)))
+        .toList(),
+    upnp: (json['upnp'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => UpnpLease.fromJson(Map<String, dynamic>.from(e)))
+        .toList(),
+  );
+
+  final List<PortRedirect> redirects;
+  final List<UpnpLease> upnp;
+}
+
+class TunnelCertStatus {
+  const TunnelCertStatus({
+    required this.ddnstoRunning,
+    required this.ddnstoEnabled,
+    this.ddnstoAddress = '',
+    this.ddnstoRouterId = '',
+    this.certSubject = '',
+    this.certNotBefore = '',
+    this.certNotAfter = '',
+    this.certDaysRemaining,
+    this.certFingerprint = '',
+    this.certLanUrl = '',
+  });
+
+  factory TunnelCertStatus.fromJson(Map<String, dynamic> json) {
+    final d = json['ddnsto'] as Map? ?? const {};
+    final c = json['cert'] as Map? ?? const {};
+    return TunnelCertStatus(
+      ddnstoRunning: d['running'] == true,
+      ddnstoEnabled: d['enabled'] == true,
+      ddnstoAddress: d['address']?.toString() ?? '',
+      ddnstoRouterId: d['routerId']?.toString() ?? '',
+      certSubject: c['subject']?.toString() ?? '',
+      certNotBefore: c['notBefore']?.toString() ?? '',
+      certNotAfter: c['notAfter']?.toString() ?? '',
+      certDaysRemaining: (c['daysRemaining'] as num?)?.toInt(),
+      certFingerprint: c['fingerprint']?.toString() ?? '',
+      certLanUrl: c['lanUrl']?.toString() ?? '',
+    );
+  }
+
+  final bool ddnstoRunning;
+  final bool ddnstoEnabled;
+  final String ddnstoAddress;
+  final String ddnstoRouterId;
+  final String certSubject;
+  final String certNotBefore;
+  final String certNotAfter;
+  final int? certDaysRemaining;
+  final String certFingerprint;
+  final String certLanUrl;
+}

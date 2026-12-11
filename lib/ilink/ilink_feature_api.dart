@@ -136,6 +136,119 @@ class OpenClashService {
     if (_fakeData != null) return;
     await client!.json('POST', 'openclash/close', {'id': id});
   }
+
+  Future<List<OpenClashRule>> rules() async {
+    if (_fakeData != null) return const [];
+    final result = await client!.json('GET', 'openclash/rules');
+    return (result['rules'] as List? ?? const [])
+        .whereType<Map>()
+        .map((item) => OpenClashRule.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  Future<({List<OpenClashRule> rules, bool reloadRecommended})> ruleAction({
+    required String target,
+    required String action,
+    String group = '🎯 最终出口',
+    bool reload = false,
+  }) async {
+    if (_fakeData != null) {
+      return (rules: const <OpenClashRule>[], reloadRecommended: false);
+    }
+    final result = await client!.json('POST', 'openclash/rule-action', {
+      'target': target,
+      'action': action,
+      'group': group,
+      if (reload) 'reload': true,
+    });
+    return (
+      rules: (result['rules'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (item) => OpenClashRule.fromJson(Map<String, dynamic>.from(item)),
+          )
+          .toList(),
+      reloadRecommended: result['reloadRecommended'] == true,
+    );
+  }
+
+  Future<void> importConfig({
+    required String name,
+    required String url,
+    bool autoUpdate = false,
+  }) async {
+    if (_fakeData != null) return;
+    final res = await client!.json('POST', 'openclash/import-config', {
+      'name': name,
+      'url': url,
+      'autoUpdate': autoUpdate,
+    });
+    if (res['error'] != null) {
+      throw ILinkApiException(res['error'].toString());
+    }
+  }
+
+  Future<void> deleteConfig(String name) async {
+    if (_fakeData != null) return;
+    final res = await client!.json('POST', 'openclash/delete-config', {
+      'name': name,
+    });
+    if (res['error'] != null) {
+      throw ILinkApiException(res['error'].toString());
+    }
+  }
+
+  Future<List<String>> logs({int lines = 60}) async {
+    if (_fakeData != null) return const [];
+    final result = await client!.json('GET', 'openclash/logs');
+    return (result['lines'] as List? ?? const []).map((e) => '$e').toList();
+  }
+
+  Future<FailoverResult> failover({String? group}) async {
+    if (_fakeData != null) {
+      return FailoverResult(
+        checked: true,
+        switched: false,
+        group: group ?? '',
+        current: 'Node',
+        delay: 60,
+      );
+    }
+    return FailoverResult.fromJson(
+      await client!.json('POST', 'openclash/failover', {
+        // ignore: use_null_aware_elements
+        if (group != null) 'group': group,
+      }),
+    );
+  }
+
+  Future<WatchdogStatus> watchdogStatus() async {
+    if (_fakeData != null) {
+      return const WatchdogStatus(
+        enabled: false,
+        group: '🎯 最终出口',
+        history: [],
+      );
+    }
+    return WatchdogStatus.fromJson(
+      await client!.json('GET', 'openclash/watchdog'),
+    );
+  }
+
+  Future<WatchdogStatus> setWatchdog({
+    required bool enabled,
+    String group = '🎯 最终出口',
+  }) async {
+    if (_fakeData != null) {
+      return WatchdogStatus(enabled: enabled, group: group, history: const []);
+    }
+    return WatchdogStatus.fromJson(
+      await client!.json('POST', 'openclash/watchdog-set', {
+        'enabled': enabled,
+        'group': group,
+      }),
+    );
+  }
 }
 
 class FastNetService {
@@ -279,6 +392,81 @@ class SystemInfoService {
       output: result['output']?.toString() ?? '',
       code: (result['code'] as num?)?.toInt() ?? 0,
       truncated: result['truncated'] == true,
+    );
+  }
+
+  Future<bool> serviceControl(String id, String op) async {
+    final result = await client.json('POST', 'system/service-control', {
+      'id': id,
+      'op': op,
+    });
+    if (result['error'] != null) {
+      throw ILinkApiException(result['error'].toString());
+    }
+    return result['running'] == true;
+  }
+
+  Future<List<String>> logs({String filter = 'all', int lines = 80}) async {
+    final result = await client.json('POST', 'system/logs', {
+      'filter': filter,
+      'lines': lines,
+    });
+    return (result['lines'] as List? ?? const []).map((e) => '$e').toList();
+  }
+
+  Future<({bool sent, String output})> wol(
+    String mac, {
+    String iface = 'br-lan',
+  }) async {
+    final result = await client.json('POST', 'system/wol', {
+      'mac': mac,
+      'iface': iface,
+    });
+    if (result['error'] != null) {
+      throw ILinkApiException(result['error'].toString());
+    }
+    return (
+      sent: result['sent'] == true,
+      output: result['output']?.toString() ?? '',
+    );
+  }
+
+  Future<PortsOverview> ports() async =>
+      PortsOverview.fromJson(await client.json('GET', 'system/ports'));
+
+  Future<TunnelCertStatus> tunnelCert() async =>
+      TunnelCertStatus.fromJson(await client.json('GET', 'system/tunnel-cert'));
+
+  Future<List<ClientPolicy>> clientPolicies() async {
+    final result = await client.json('GET', 'system/client-policies');
+    return (result['policies'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => ClientPolicy.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<({List<ClientPolicy> policies, bool reloadRecommended})>
+  setClientPolicy({
+    required String ip,
+    String mac = '',
+    required String policy,
+    int limitMbps = 0,
+  }) async {
+    final result = await client.json('POST', 'system/client-policy', {
+      'ip': ip,
+      'mac': mac,
+      'policy': policy,
+      'limitMbps': limitMbps,
+    });
+    if (result['error'] != null) {
+      throw ILinkApiException(result['error'].toString());
+    }
+    return (
+      policies: (result['policies'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => ClientPolicy.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      reloadRecommended: result['reloadRecommended'] == true,
     );
   }
 }
@@ -471,5 +659,36 @@ class FileService {
       throw UnsupportedError('视频预览在演示数据下不可用');
     }
     return client!.videoStreamUrl(path);
+  }
+
+  Future<DiskHealth> diskHealth() async {
+    if (_fakeEntries != null) {
+      final state = await storage();
+      return DiskHealth(
+        mounted: state.mounted,
+        root: state.root,
+        device: state.device,
+        total: state.total,
+        available: state.available,
+      );
+    }
+    return DiskHealth.fromJson(await client!.json('GET', 'files/disk-health'));
+  }
+
+  Future<({bool ok, bool mounted, String message})> diskAction(
+    String op,
+  ) async {
+    if (_fakeEntries != null) {
+      return (ok: true, mounted: op != 'unmount', message: '操作已完成');
+    }
+    final res = await client!.json('POST', 'files/disk-action', {'op': op});
+    if (res['error'] != null) {
+      throw ILinkApiException(res['error'].toString());
+    }
+    return (
+      ok: res['ok'] == true,
+      mounted: res['mounted'] == true,
+      message: res['message']?.toString() ?? '',
+    );
   }
 }

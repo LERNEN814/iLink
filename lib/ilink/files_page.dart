@@ -41,6 +41,9 @@ class _FilesPageState extends ConsumerState<FilesPage> {
   String? _error;
   bool _loading = true;
   bool _diskMissing = false;
+  DiskHealth? _diskHealth;
+  bool _healthExpanded = false;
+  bool _diskActionBusy = false;
   bool _busy = false;
   bool _descending = false;
   double? _uploadProgress;
@@ -94,14 +97,26 @@ class _FilesPageState extends ConsumerState<FilesPage> {
     try {
       if (_source == 0) {
         final storage = await _service.storage();
+        DiskHealth? health;
+        try {
+          health = await _service.diskHealth();
+        } catch (_) {
+          health = null;
+        }
         if (!mounted || gen != _loadGen) return;
-        setState(() => _diskMissing = !storage.mounted);
+        setState(() {
+          _diskMissing = !storage.mounted;
+          _diskHealth = health;
+        });
         if (!storage.mounted) {
           setState(() => _entries = const []);
           return;
         }
       } else {
-        setState(() => _diskMissing = false);
+        setState(() {
+          _diskMissing = false;
+          _diskHealth = null;
+        });
       }
       final entries = await _list(_dir);
       if (!mounted || gen != _loadGen) return;
@@ -658,6 +673,151 @@ class _FilesPageState extends ConsumerState<FilesPage> {
     }
   }
 
+  Future<void> _runDiskAction(String op) async {
+    if (_diskActionBusy) return;
+    if (op == 'unmount') {
+      final ok = await p.showFloatingDialog<bool>(
+        context: context,
+        child: p.AlertDialog(
+          title: '安全卸载外接存储？',
+          destructive: true,
+          actions: [
+            p.TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            p.TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('卸载'),
+            ),
+          ],
+          child: const Text('将同步写入缓存并卸载 /mnt/data_sdb1；请确保当前没有下载或读取任务。'),
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    setState(() => _diskActionBusy = true);
+    try {
+      final res = await _service.diskAction(op);
+      if (!mounted) return;
+      showILinkToast(
+        context,
+        res.message.isNotEmpty ? res.message : '操作已完成',
+        isSuccess: res.ok,
+        isError: !res.ok,
+      );
+      await _refresh();
+    } catch (error) {
+      if (mounted) showILinkToast(context, error.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _diskActionBusy = false);
+    }
+  }
+
+  Widget _buildDiskHealthCard(BuildContext context, DiskHealth health) {
+    final scheme = p.Theme.of(context).colorScheme;
+    final used = (health.total - health.available).clamp(0, health.total);
+    final fraction = health.total > 0
+        ? (used / health.total).clamp(0.0, 1.0)
+        : null;
+    final titleSummary = !health.mounted
+        ? '未挂载'
+        : health.readOnly
+        ? '只读异常'
+        : health.temperature != null
+        ? '${health.temperature}°C · ${health.health}'
+        : (health.model.isNotEmpty ? '${health.model} · 正常' : '读写正常');
+    return ILinkExpandableCard(
+      title: '外接存储健康',
+      summary: titleSummary,
+      expanded: _healthExpanded,
+      onToggle: () => setState(() => _healthExpanded = !_healthExpanded),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (health.model.isNotEmpty) ILinkKeyValue('设备型号', health.model),
+          if (health.device.isNotEmpty)
+            ILinkKeyValue(
+              '挂载分区',
+              '${health.device}${health.fsType.isNotEmpty ? ' · ${health.fsType}' : ''}',
+            ),
+          ILinkKeyValue(
+            '挂载模式',
+            !health.mounted ? '未挂载' : (health.readOnly ? '只读 (异常)' : '可读写'),
+          ),
+          if (fraction != null) ...[
+            const SizedBox(height: 6),
+            p.LinearProgressIndicator(
+              value: fraction,
+              minHeight: 5,
+              backgroundColor: scheme.surfaceContainerHighest,
+            ),
+            const SizedBox(height: 6),
+            ILinkKeyValue(
+              '已用空间',
+              '${formatBytes(used)} / ${formatBytes(health.total)}',
+              tabular: true,
+            ),
+          ],
+          if (health.smartSupported) ...[
+            ILinkKeyValue('SMART 状态', health.health),
+            if (health.temperature != null)
+              ILinkKeyValue('磁盘温度', '${health.temperature} °C', tabular: true),
+            if (health.powerOnHours != null)
+              ILinkKeyValue('通电时长', '${health.powerOnHours} 小时', tabular: true),
+          ] else if (health.smartNote?.isNotEmpty == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 4),
+              child: Text(
+                health.smartNote!,
+                style: p.AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          if (health.bytesRead > 0 || health.bytesWritten > 0)
+            ILinkKeyValue(
+              '累计 I/O',
+              '读 ${formatBytes(health.bytesRead)} · 写 ${formatBytes(health.bytesWritten)}',
+              tabular: true,
+            ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (health.mounted) ...[
+                Expanded(
+                  child: p.OutlinedButton(
+                    onPressed: _diskActionBusy
+                        ? null
+                        : () => _runDiskAction('standby'),
+                    child: const Text('缓存落盘/休眠'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: p.OutlinedButton(
+                    onPressed: _diskActionBusy
+                        ? null
+                        : () => _runDiskAction('unmount'),
+                    child: const Text('安全卸载'),
+                  ),
+                ),
+              ] else
+                Expanded(
+                  child: p.FilledButton(
+                    onPressed: _diskActionBusy
+                        ? null
+                        : () => _runDiskAction('remount'),
+                    child: Text(_diskActionBusy ? '挂载中…' : '重新挂载'),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _breadcrumbs(BuildContext context) {
     final scheme = p.Theme.of(context).colorScheme;
     final segments = _source == 0
@@ -869,13 +1029,30 @@ class _FilesPageState extends ConsumerState<FilesPage> {
                         .copyWith(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
-                  p.OutlinedButton(
-                    onPressed: _loading ? null : _refresh,
-                    child: const Text('重新检测'),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: p.OutlinedButton(
+                          onPressed: _loading ? null : _refresh,
+                          child: const Text('重新检测'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: p.OutlinedButton(
+                          onPressed: _diskActionBusy
+                              ? null
+                              : () => _runDiskAction('remount'),
+                          child: const Text('尝试重新挂载'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
+          if (_source == 0 && _diskHealth != null)
+            _buildDiskHealthCard(context, _diskHealth!),
           if (_error != null) ILinkMessage(_error!),
           Row(
             children: [

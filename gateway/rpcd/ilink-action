@@ -376,17 +376,813 @@ local function net_restore(stamp)
     return reply({ restored = stamp, window = NET_WINDOW })
 end
 
+local SERVICES_MAP = {
+    openclash = { init = "/etc/init.d/openclash", procs = { "clash" } },
+    alist = { init = "/etc/init.d/alist", procs = { "alist" } },
+    aria2 = { init = "/etc/init.d/aria2", procs = { "aria2c" } },
+    qbittorrent = { init = "/etc/init.d/qbittorrent", procs = { "qbittorrent-nox" } },
+    fastnet = { init = "/etc/init.d/fastnet", procs = { "FastNet" } },
+    ddnsto = { init = "/etc/init.d/ddnsto", procs = { "ddnsto", "ddnstod" } },
+}
+
+local function service_is_running(procs)
+    for _, pname in ipairs(procs) do
+        if sys.call("pidof " .. pname .. " >/dev/null 2>&1") == 0 then
+            return true
+        end
+    end
+    return false
+end
+
+local function service_control(body)
+    local id = type(body) == "table" and tostring(body.id or "") or ""
+    local op = type(body) == "table" and tostring(body.op or "") or ""
+    local svc = SERVICES_MAP[id]
+    if not svc then return reply({ error = "invalid service" }) end
+    if op ~= "start" and op ~= "stop" and op ~= "restart" then
+        return reply({ error = "invalid operation" })
+    end
+    if not fs.stat(svc.init) then
+        return reply({ error = "service script missing" })
+    end
+    sys.call(quote(svc.init) .. " " .. op .. " >/dev/null 2>&1")
+    sys.call("sleep 1")
+    return reply({
+        id = id,
+        op = op,
+        running = service_is_running(svc.procs),
+    })
+end
+
+local LOG_FILTERS = {
+    all = "",
+    ilink = "ilink",
+    openclash = "openclash",
+    ddnsto = "ddnsto",
+    kernel = "kern.",
+    alist = "alist",
+    aria2 = "aria2",
+    qbittorrent = "qbittorrent",
+    fastnet = "fastnet",
+}
+
+local function read_system_logs(body)
+    local filter = type(body) == "table" and tostring(body.filter or "all"):lower() or "all"
+    local pattern = LOG_FILTERS[filter]
+    if pattern == nil then
+        filter, pattern = "all", ""
+    end
+    local count = tonumber(type(body) == "table" and body.lines or 80) or 80
+    count = math.max(10, math.min(200, math.floor(count)))
+    local raw = capture("/sbin/logread -l 300 2>/dev/null")
+    local matched = {}
+    for line in raw:gmatch("[^\r\n]+") do
+        if pattern == "" or line:lower():find(pattern, 1, true) then
+            if #line > 300 then line = line:sub(1, 300) .. "..." end
+            matched[#matched + 1] = line
+            if #matched > count then table.remove(matched, 1) end
+        end
+    end
+    return reply({ filter = filter, lines = matched })
+end
+
+local function send_wol(body)
+    local mac = type(body) == "table" and tostring(body.mac or "") or ""
+    if not mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+        return reply({ error = "invalid mac" })
+    end
+    local iface = type(body) == "table" and tostring(body.iface or "br-lan") or "br-lan"
+    if iface == "" then iface = "br-lan" end
+    if not iface:match("^[%w%-_%.]+$") or #iface > 32 then
+        return reply({ error = "invalid interface" })
+    end
+    local out = capture("/usr/bin/etherwake -i " .. quote(iface) .. " " .. quote(mac) .. " 2>&1; echo __WOL_EXIT:$?")
+    local code = tonumber(out:match("__WOL_EXIT:(%d+)")) or 1
+    out = out:gsub("%s*__WOL_EXIT:%d+%s*$", "")
+    return reply({
+        sent = (code == 0),
+        mac = mac:lower(),
+        iface = iface,
+        output = out,
+    })
+end
+
+local function parse_upnp_leases(raw)
+    local leases = {}
+    for line in (raw or ""):gmatch("[^\r\n]+") do
+        local proto, ext_p, dest_ip, int_p, ts, desc =
+            line:match("^([^:]+):(%d+):([^:]+):(%d+):([^:]*):?(.*)$")
+        if proto and ext_p and dest_ip and int_p then
+            leases[#leases + 1] = {
+                proto = proto,
+                extPort = ext_p,
+                destIp = dest_ip,
+                intPort = int_p,
+                expires = tonumber(ts) or 0,
+                desc = desc or "",
+            }
+        end
+    end
+    return leases
+end
+
+local function read_ports()
+    local fw_raw = capture("/sbin/uci show firewall 2>/dev/null")
+    local sections = {}
+    local order = {}
+    for line in fw_raw:gmatch("[^\r\n]+") do
+        local sec, typ = line:match("^firewall%.([^%.]+)=(%S+)$")
+        if sec and typ == "redirect" then
+            sections[sec] = { enabled = true, proto = "tcp+udp", name = sec }
+            order[#order + 1] = sec
+        else
+            local sec2, key, val = line:match("^firewall%.([^%.]+)%.([%w_]+)='(.*)'$")
+            if sec2 and sections[sec2] then
+                if key == "name" then sections[sec2].name = val
+                elseif key == "proto" then sections[sec2].proto = val
+                elseif key == "src_dport" then sections[sec2].srcPort = val
+                elseif key == "dest_ip" then sections[sec2].destIp = val
+                elseif key == "dest_port" then sections[sec2].destPort = val
+                elseif key == "enabled" then sections[sec2].enabled = (val ~= "0")
+                end
+            end
+        end
+    end
+    local redirects = {}
+    for _, sec in ipairs(order) do
+        local item = sections[sec]
+        if item.srcPort or item.destIp then
+            redirects[#redirects + 1] = item
+        end
+    end
+    local lease_raw = fs.readfile("/var/run/miniupnpd.leases")
+        or fs.readfile("/tmp/upnp.leases") or ""
+    return reply({
+        redirects = redirects,
+        upnp = parse_upnp_leases(lease_raw),
+    })
+end
+
+local MONTHS = {
+    Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6,
+    Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12,
+}
+
+local function parse_x509_not_after(date_str)
+    if type(date_str) ~= "string" then return nil end
+    local mon, day, hh, mm, ss, year =
+        date_str:match("(%a%a%a)%s+(%d+)%s+(%d+):(%d+):(%d+)%s+(%d%d%d%d)")
+    if not mon or not MONTHS[mon] then return nil end
+    local ts = os.time({
+        year = tonumber(year),
+        month = MONTHS[mon],
+        day = tonumber(day),
+        hour = tonumber(hh),
+        min = tonumber(mm),
+        sec = tonumber(ss),
+        isdst = false,
+    })
+    return ts
+end
+
+local function read_tunnel_cert(now_override)
+    local ddnsto_running = service_is_running({ "ddnsto", "ddnstod" })
+    local d_enabled = capture("/sbin/uci -q get ddnsto.@ddnsto[0].enabled 2>/dev/null"):gsub("%s+$", "") == "1"
+    local d_addr = capture("/sbin/uci -q get ddnsto.@ddnsto[0].address 2>/dev/null"):gsub("%s+$", "")
+    local d_rid = capture("/sbin/uci -q get ddnsto.@ddnsto[0].router_id 2>/dev/null"):gsub("%s+$", "")
+    local lan_ip = capture("/sbin/uci -q get network.lan.ipaddr 2>/dev/null"):gsub("%s+$", "")
+
+    local cert_out = capture(
+        "/usr/bin/openssl x509 -in /etc/ilink/uhttpd.crt -noout -startdate -enddate -fingerprint -sha256 -subject 2>/dev/null"
+    )
+    local not_before = cert_out:match("notBefore=([^\r\n]+)") or ""
+    local not_after = cert_out:match("notAfter=([^\r\n]+)") or ""
+    local fp = cert_out:match("Fingerprint=([^\r\n]+)") or ""
+    local subject = cert_out:match("subject=([^\r\n]+)") or ""
+    fp = fp:gsub(":", ""):upper()
+    local exp_ts = parse_x509_not_after(not_after)
+    local days_left
+    if exp_ts then
+        local now = now_override or os.time()
+        days_left = math.floor((exp_ts - now) / 86400)
+    end
+    return reply({
+        ddnsto = {
+            running = ddnsto_running,
+            enabled = d_enabled,
+            address = d_addr,
+            routerId = d_rid,
+        },
+        cert = {
+            subject = subject,
+            notBefore = not_before,
+            notAfter = not_after,
+            daysRemaining = days_left,
+            fingerprint = fp,
+            lanUrl = lan_ip ~= "" and ("https://" .. lan_ip .. ":8443") or "",
+        },
+    })
+end
+
+local DATA_MOUNT = "/mnt/data_sdb1"
+
+local function parse_mount_entry()
+    local raw = fs.readfile("/proc/mounts") or ""
+    for line in raw:gmatch("[^\r\n]+") do
+        local dev, target, fstype, opts = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+        if target == DATA_MOUNT then
+            local ro = false
+            for token in (opts or ""):gmatch("[^,]+") do
+                if token == "ro" then ro = true; break end
+            end
+            return dev, fstype, ro
+        end
+    end
+    return nil, nil, false
+end
+
+local function parse_smartctl(raw)
+    local info = {
+        smartSupported = false,
+        health = "UNSUPPORTED",
+        temperature = nil,
+        powerOnHours = nil,
+        note = nil,
+    }
+    if type(raw) ~= "string" or raw == "" then
+        info.note = "无法执行 smartctl 检测"
+        return info
+    end
+    if raw:find("Unknown USB bridge", 1, true) or raw:find("unsupported scsi opcode", 1, true) then
+        info.note = "当前 USB 存储桥接芯片不支持 SMART 透传，已改用内核 I/O 健康监测"
+        return info
+    end
+    local health_line = raw:match("SMART overall%-health[^:]*:%s*(%S+)")
+        or raw:match("SMART Health Status:%s*(%S+)")
+    if health_line then
+        info.smartSupported = true
+        info.health = health_line:upper()
+    end
+    local temp = raw:match("Temperature_Celsius[^\n]*%s(%d+)%s*%(")
+        or raw:match("Temperature_Celsius[^\n]*%s(%d+)%s*$")
+        or raw:match("Current Drive Temperature:%s*(%d+)%s*C")
+        or raw:match("Temperature:%s*(%d+)%s*Celsius")
+    if temp then info.temperature = tonumber(temp) end
+    local poh = raw:match("Power_On_Hours[^\n]*%s(%d+)%s*$")
+        or raw:match("Power_On_Hours[^\n]*%s(%d+)%s*\n")
+        or raw:match("Power On Hours:%s*(%d+)")
+    if poh then info.powerOnHours = tonumber(poh) end
+    if info.smartSupported and not info.note then
+        info.note = "SMART 检测正常"
+    elseif not info.smartSupported and not info.note then
+        info.note = "未检测到 SMART 属性，已改用内核 I/O 健康监测"
+    end
+    return info
+end
+
+local function detect_block_device(mounted_dev)
+    if mounted_dev then
+        local blk = mounted_dev:match("^/dev/(sd[a-z]+)%d*$")
+            or mounted_dev:match("^/dev/(nvme%d+n%d+)p?%d*$")
+            or mounted_dev:match("^/dev/(mmcblk%d+)p?%d*$")
+        if blk then return blk end
+    end
+    local dir = fs.dir("/sys/block")
+    if dir then
+        for entry in dir do
+            if entry:match("^sd[a-z]+$") then
+                return entry
+            end
+        end
+    end
+    return nil
+end
+
+local function read_trimmed(path)
+    local v = fs.readfile(path)
+    if not v then return "" end
+    return (v:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function disk_health()
+    local dev, fstype, read_only = parse_mount_entry()
+    local mounted = dev ~= nil
+    local blk = detect_block_device(dev)
+    local total, available = 0, 0
+    if mounted and fs.statvfs then
+        local sv = fs.statvfs(DATA_MOUNT)
+        if sv and sv.frsize and sv.blocks and sv.bavail then
+            total = sv.frsize * sv.blocks
+            available = sv.frsize * sv.bavail
+        end
+    end
+
+    local vendor, model, rotational, block_bytes = "", "", nil, 0
+    local reads_done, writes_done, bytes_read, bytes_written = 0, 0, 0, 0
+    local smart = {
+        smartSupported = false,
+        health = "UNSUPPORTED",
+        temperature = nil,
+        powerOnHours = nil,
+        note = "未检测到块设备",
+    }
+
+    if blk then
+        vendor = read_trimmed("/sys/block/" .. blk .. "/device/vendor")
+        model = read_trimmed("/sys/block/" .. blk .. "/device/model")
+        local rot = read_trimmed("/sys/block/" .. blk .. "/queue/rotational")
+        if rot ~= "" then rotational = (rot == "1") end
+        local sectors = tonumber(read_trimmed("/sys/block/" .. blk .. "/size")) or 0
+        block_bytes = sectors * 512
+
+        local stat_raw = read_trimmed("/sys/block/" .. blk .. "/stat")
+        if stat_raw ~= "" then
+            local f = {}
+            for num in stat_raw:gmatch("%d+") do f[#f + 1] = tonumber(num) end
+            reads_done = f[1] or 0
+            bytes_read = (f[3] or 0) * 512
+            writes_done = f[5] or 0
+            bytes_written = (f[7] or 0) * 512
+        end
+
+        local sc_out = capture("/usr/sbin/smartctl -n standby -i -H -A " .. quote("/dev/" .. blk) .. " 2>&1")
+        if sc_out:find("Unknown USB bridge", 1, true) then
+            local sc_sat = capture("/usr/sbin/smartctl -d sat -n standby -i -H -A " .. quote("/dev/" .. blk) .. " 2>&1")
+            if #sc_sat > 0 then sc_out = sc_sat end
+        end
+        smart = parse_smartctl(sc_out)
+    end
+
+    local display_model = (vendor .. " " .. model):gsub("^%s+", ""):gsub("%s+$", "")
+    return reply({
+        mounted = mounted,
+        root = DATA_MOUNT,
+        device = dev or (blk and ("/dev/" .. blk) or ""),
+        blockDevice = blk and ("/dev/" .. blk) or "",
+        fsType = fstype or "",
+        readOnly = read_only,
+        model = display_model,
+        rotational = rotational,
+        capacityBytes = block_bytes,
+        total = total,
+        available = available,
+        io = {
+            reads = reads_done,
+            writes = writes_done,
+            bytesRead = bytes_read,
+            bytesWritten = bytes_written,
+        },
+        smartSupported = smart.smartSupported,
+        health = smart.health,
+        temperature = smart.temperature,
+        powerOnHours = smart.powerOnHours,
+        smartNote = smart.note,
+    })
+end
+
+local function disk_action(body)
+    local op = type(body) == "table" and tostring(body.op or "") or ""
+    if op ~= "unmount" and op ~= "remount" and op ~= "standby" then
+        return reply({ error = "invalid disk operation" })
+    end
+    local dev, _, _ = parse_mount_entry()
+    local blk = detect_block_device(dev)
+
+    if op == "unmount" then
+        if not dev then
+            return reply({ ok = true, mounted = false, message = "磁盘当前未挂载" })
+        end
+        capture("/bin/sync; /bin/umount " .. quote(DATA_MOUNT) .. " 2>&1")
+        local after_dev = parse_mount_entry()
+        if after_dev then
+            return reply({ error = "设备正被占用，无法安全弹出（请先暂停下载/AList）" })
+        end
+        return reply({ ok = true, mounted = false, message = "已同步缓存并安全卸载，可拔出 USB 存储" })
+    elseif op == "remount" then
+        capture("/sbin/block mount 2>&1")
+        local after_dev = parse_mount_entry()
+        if not after_dev and blk then
+            local part = fs.stat("/dev/" .. blk .. "1") and ("/dev/" .. blk .. "1") or ("/dev/" .. blk)
+            capture("/bin/mkdir -p " .. quote(DATA_MOUNT) .. "; /bin/mount " .. quote(part) .. " " .. quote(DATA_MOUNT) .. " 2>&1")
+            after_dev = parse_mount_entry()
+        end
+        return reply({
+            ok = after_dev ~= nil,
+            mounted = after_dev ~= nil,
+            message = after_dev and "存储已重新挂载" or "未找到可挂载的分区",
+        })
+    else
+        capture("/bin/sync")
+        if blk then
+            local sc = capture("/usr/sbin/smartctl -s standby,now " .. quote("/dev/" .. blk) .. " 2>&1")
+            if sc:find("Unknown USB bridge", 1, true) then
+                sc = capture("/usr/sbin/smartctl -d sat -s standby,now " .. quote("/dev/" .. blk) .. " 2>&1")
+            end
+            if sc:lower():find("standby", 1, true) and not sc:lower():find("unsupported", 1, true) and not sc:lower():find("failed", 1, true) then
+                return reply({ ok = true, mounted = dev ~= nil, message = "已发送磁头停泊/休眠指令" })
+            end
+        end
+        return reply({ ok = true, mounted = dev ~= nil, message = "已同步写入缓存（当前 USB 桥接不支持指令休眠）" })
+    end
+end
+
+local CLIENT_POLICIES_FILE = "/etc/ilink/client_policies.json"
+local OC_RULES_FILE = "/etc/ilink/openclash_rules.json"
+local OC_CUSTOM_LIST = "/etc/openclash/custom/openclash_custom_rules.list"
+local WATCHDOG_FILE = "/etc/ilink/watchdog.json"
+
+local function load_json_file(path, fallback)
+    local raw = fs.readfile(path)
+    if not raw or raw == "" then return fallback end
+    local ok, parsed = pcall(json.parse, raw)
+    if ok and type(parsed) == "table" then return parsed end
+    return fallback
+end
+
+local function valid_ipv4(ip)
+    if type(ip) ~= "string" then return false end
+    local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    if not a then return false end
+    a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+    return a <= 255 and b <= 255 and c <= 255 and d <= 255
+end
+
+local function render_custom_rules(existing_text, managed_lines)
+    local cleaned = {}
+    local in_managed = false
+    for line in ((existing_text or "") .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+        if line == "# ILINK-MANAGED-BEGIN" then
+            in_managed = true
+        elseif line == "# ILINK-MANAGED-END" then
+            in_managed = false
+        elseif not in_managed then
+            cleaned[#cleaned + 1] = line
+        end
+    end
+    while #cleaned > 0 and cleaned[#cleaned] == "" do
+        cleaned[#cleaned] = nil
+    end
+
+    if #managed_lines == 0 then
+        return table.concat(cleaned, "\n") .. (#cleaned > 0 and "\n" or "")
+    end
+
+    local block = { "# ILINK-MANAGED-BEGIN" }
+    for _, r in ipairs(managed_lines) do block[#block + 1] = r end
+    block[#block + 1] = "# ILINK-MANAGED-END"
+
+    local out = {}
+    local inserted = false
+    for _, line in ipairs(cleaned) do
+        out[#out + 1] = line
+        if not inserted and line:match("^rules:%s*$") then
+            for _, b in ipairs(block) do out[#out + 1] = b end
+            inserted = true
+        end
+    end
+    if not inserted then
+        out[#out + 1] = "rules:"
+        for _, b in ipairs(block) do out[#out + 1] = b end
+    end
+    return table.concat(out, "\n") .. "\n"
+end
+
+local function build_nft_script(policies, lan_ip)
+    local rules = {}
+    for _, item in ipairs(policies) do
+        local ip = item.ip
+        if valid_ipv4(ip) and ip ~= lan_ip then
+            if item.policy == "block" then
+                rules[#rules + 1] = "        ip saddr " .. ip .. " drop"
+                rules[#rules + 1] = "        ip daddr " .. ip .. " drop"
+            else
+                local mbps = tonumber(item.limitMbps) or 0
+                if mbps > 0 then
+                    local kb = math.max(125, math.floor(mbps * 125))
+                    rules[#rules + 1] = "        ip saddr " .. ip .. " limit rate over " .. kb .. " kbytes/second drop"
+                    rules[#rules + 1] = "        ip daddr " .. ip .. " limit rate over " .. kb .. " kbytes/second drop"
+                end
+            end
+        end
+    end
+    local lines = {
+        "table inet ilink_ctl",
+        "delete table inet ilink_ctl",
+    }
+    if #rules > 0 then
+        lines[#lines + 1] = "table inet ilink_ctl {"
+        lines[#lines + 1] = "    chain forward {"
+        lines[#lines + 1] = "        type filter hook forward priority -5; policy accept;"
+        for _, r in ipairs(rules) do lines[#lines + 1] = r end
+        lines[#lines + 1] = "    }"
+        lines[#lines + 1] = "}"
+    end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+local function sync_all_policies_and_rules(policies_list, oc_rules_list)
+    local managed = {}
+    for _, item in ipairs(oc_rules_list) do
+        local suffix = item.kind == "ip" and "/32" or ""
+        local prefix = item.kind == "ip" and "IP-CIDR" or "DOMAIN-SUFFIX"
+        local target_group = item.action == "direct" and "DIRECT"
+            or (item.action == "reject" and "REJECT" or (item.group or "🎯 最终出口"))
+        local opt = item.kind == "ip" and ",no-resolve" or ""
+        managed[#managed + 1] = "- " .. prefix .. "," .. item.target .. suffix .. "," .. target_group .. opt
+    end
+    for _, item in ipairs(policies_list) do
+        if item.policy == "direct" then
+            managed[#managed + 1] = "- SRC-IP-CIDR," .. item.ip .. "/32,DIRECT"
+        elseif item.policy == "proxy" then
+            managed[#managed + 1] = "- SRC-IP-CIDR," .. item.ip .. "/32,🎯 最终出口"
+        end
+    end
+
+    local prev = fs.readfile(OC_CUSTOM_LIST) or ""
+    local updated = render_custom_rules(prev, managed)
+    if updated ~= prev then
+        fs.writefile(OC_CUSTOM_LIST, updated)
+    end
+    if #managed > 0 then
+        local enabled = capture("/sbin/uci -q get openclash.config.enable_custom_clash_rules 2>/dev/null"):gsub("%s+$", "")
+        if enabled ~= "1" then
+            sys.exec("/sbin/uci set openclash.config.enable_custom_clash_rules='1'")
+            sys.exec("/sbin/uci commit openclash")
+        end
+    end
+    return updated ~= prev
+end
+
+local function sorted_policies(map_table)
+    local list = {}
+    for _, v in pairs(map_table) do
+        if type(v) == "table" and valid_ipv4(v.ip) then
+            list[#list + 1] = v
+        end
+    end
+    table.sort(list, function(a, b) return tostring(a.ip) < tostring(b.ip) end)
+    return list
+end
+
+local function set_client_policy(body)
+    if type(body) ~= "table" then return reply({ error = "invalid body" }) end
+    local ip = tostring(body.ip or "")
+    if not valid_ipv4(ip) then return reply({ error = "invalid ip" }) end
+    local lan_ip = capture("/sbin/uci -q get network.lan.ipaddr 2>/dev/null"):gsub("%s+$", "")
+    if ip == lan_ip or ip == "127.0.0.1" then
+        return reply({ error = "cannot modify router address" })
+    end
+    local policy = tostring(body.policy or "default")
+    if policy ~= "default" and policy ~= "direct" and policy ~= "proxy" and policy ~= "block" then
+        return reply({ error = "invalid policy" })
+    end
+    local limit_mbps = tonumber(body.limitMbps) or 0
+    if limit_mbps < 0 or limit_mbps > 1000 then
+        return reply({ error = "invalid speed limit" })
+    end
+    limit_mbps = math.floor(limit_mbps * 10 + 0.5) / 10
+    local mac = tostring(body.mac or "")
+    if mac ~= "" and not mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then mac = "" end
+
+    local map_table = load_json_file(CLIENT_POLICIES_FILE, {})
+    if policy == "default" and limit_mbps == 0 then
+        map_table[ip] = nil
+    else
+        map_table[ip] = {
+            ip = ip,
+            mac = mac,
+            policy = policy,
+            limitMbps = limit_mbps,
+            updatedAt = os.time(),
+        }
+    end
+    fs.mkdirr("/etc/ilink")
+    fs.writefile(CLIENT_POLICIES_FILE, json.stringify(map_table))
+
+    local list = sorted_policies(map_table)
+    local nft_script = build_nft_script(list, lan_ip)
+    local tmp = "/tmp/ilink-nft-" .. tostring(nixio.getpid()) .. ".nft"
+    fs.writefile(tmp, nft_script)
+    local nft_out = capture("/usr/sbin/nft -f " .. quote(tmp) .. " 2>&1; echo __NFT_EXIT:$?")
+    fs.unlink(tmp)
+    local nft_code = tonumber(nft_out:match("__NFT_EXIT:(%d+)")) or 1
+    if nft_code ~= 0 then
+        return reply({ error = "nft apply failed" })
+    end
+
+    local oc_rules = load_json_file(OC_RULES_FILE, {})
+    local changed = sync_all_policies_and_rules(list, oc_rules)
+    return reply({
+        policies = list,
+        reloadRecommended = changed,
+    })
+end
+
+local function valid_group_target(value)
+    return type(value) == "string" and #value > 0 and #value <= 128
+        and not value:find("[\r\n,%z]")
+end
+
+local function sanitize_target(raw)
+    local s = tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    s = s:gsub(":%d+$", "")
+    if valid_ipv4(s) then return s, "ip" end
+    if #s >= 3 and #s <= 253 and s:match("^[%w%-%.]+%.[%a]+$") and not s:find("%.%.") then
+        return s:lower(), "domain"
+    end
+    return nil, nil
+end
+
+local function set_openclash_rule(body)
+    if type(body) ~= "table" then return reply({ error = "invalid body" }) end
+    local target, kind = sanitize_target(body.target)
+    if not target then return reply({ error = "invalid target" }) end
+    local action_name = tostring(body.action or "")
+    if action_name ~= "direct" and action_name ~= "proxy" and action_name ~= "reject" and action_name ~= "remove" then
+        return reply({ error = "invalid rule action" })
+    end
+    local group = tostring(body.group or "🎯 最终出口")
+    if not valid_group_target(group) then group = "🎯 最终出口" end
+
+    local rules = load_json_file(OC_RULES_FILE, {})
+    local next_rules = {}
+    for _, item in ipairs(rules) do
+        if type(item) == "table" and item.target ~= target then
+            next_rules[#next_rules + 1] = item
+        end
+    end
+    if action_name ~= "remove" then
+        if #next_rules >= 100 then return reply({ error = "rule limit reached" }) end
+        table.insert(next_rules, 1, {
+            target = target,
+            kind = kind,
+            action = action_name,
+            group = action_name == "proxy" and group or nil,
+            updatedAt = os.time(),
+        })
+    end
+    fs.mkdirr("/etc/ilink")
+    fs.writefile(OC_RULES_FILE, json.stringify(next_rules))
+
+    local policies = sorted_policies(load_json_file(CLIENT_POLICIES_FILE, {}))
+    local changed = sync_all_policies_and_rules(policies, next_rules)
+    return reply({
+        rules = next_rules,
+        reloadRecommended = changed,
+    })
+end
+
+local function import_openclash_config(body)
+    if type(body) ~= "table" then return reply({ error = "invalid body" }) end
+    local name = tostring(body.name or "")
+    local url = tostring(body.url or "")
+    local auto_update = body.autoUpdate == true
+    name = name:gsub("%.ya?ml$", "")
+    if not name:match("^[%w_%-]+$") or #name > 64 then
+        return reply({ error = "invalid config name" })
+    end
+    if not url:match("^https://") or #url > 1024 or url:find("[%s%c]") then
+        return reply({ error = "invalid https url" })
+    end
+    local tmp = "/tmp/ilink-import-" .. tostring(nixio.getpid()) .. ".yaml"
+    local dl = capture(
+        "/usr/bin/curl -sSL -m 25 --max-filesize 8388608 -A 'clash-verge/v2.4.5' " ..
+        quote(url) .. " -o " .. quote(tmp) .. " 2>&1; echo __CURL_EXIT:$?"
+    )
+    local code = tonumber(dl:match("__CURL_EXIT:(%d+)")) or 1
+    local meta = fs.stat(tmp)
+    if code ~= 0 or not meta or meta.size == 0 then
+        fs.unlink(tmp)
+        return reply({ error = "订阅下载失败" })
+    end
+    local head = fs.readfile(tmp, 65536) or ""
+    if not head:find("proxies:", 1, true) and not head:find("proxy-providers:", 1, true) then
+        fs.unlink(tmp)
+        return reply({ error = "下载内容不是有效的 Clash/Mihomo 配置文件" })
+    end
+    local dest = CONFIG_DIR .. "/" .. name .. ".yaml"
+    fs.mkdirr(CONFIG_DIR)
+    capture("/bin/mv -f " .. quote(tmp) .. " " .. quote(dest) .. "; /bin/chmod 0644 " .. quote(dest))
+
+    if auto_update then
+        local idx = 0
+        local found = false
+        while true do
+            local existing = capture("/sbin/uci -q get openclash.@config_subscribe[" .. idx .. "].name 2>/dev/null"):gsub("%s+$", "")
+            if existing == "" then break end
+            if existing == name then
+                sys.exec("/sbin/uci set openclash.@config_subscribe[" .. idx .. "].address=" .. quote(url))
+                sys.exec("/sbin/uci set openclash.@config_subscribe[" .. idx .. "].enabled='1'")
+                found = true
+                break
+            end
+            idx = idx + 1
+        end
+        if not found then
+            local sec = capture("/sbin/uci add openclash config_subscribe 2>/dev/null"):gsub("%s+$", "")
+            if sec ~= "" then
+                sys.exec("/sbin/uci set openclash." .. sec .. ".name=" .. quote(name))
+                sys.exec("/sbin/uci set openclash." .. sec .. ".address=" .. quote(url))
+                sys.exec("/sbin/uci set openclash." .. sec .. ".sub_ua='clash-verge/v2.4.5'")
+                sys.exec("/sbin/uci set openclash." .. sec .. ".enabled='1'")
+            end
+        end
+        sys.exec("/sbin/uci set openclash.config.auto_update='1'")
+        sys.exec("/sbin/uci commit openclash")
+    end
+    return reply({ imported = name .. ".yaml", size = meta.size })
+end
+
+local function delete_openclash_config(body)
+    if type(body) ~= "table" then return reply({ error = "invalid body" }) end
+    local name = tostring(body.name or "")
+    if not valid_config(name) then
+        return reply({ error = "invalid or missing config" })
+    end
+    local current = capture("/sbin/uci -q get openclash.config.config_path 2>/dev/null"):gsub("%s+$", "")
+    local target = CONFIG_DIR .. "/" .. name
+    if current == target or fs.basename(current) == name then
+        return reply({ error = "不能删除正在使用的配置文件" })
+    end
+    fs.unlink(target)
+    local base = (name:gsub("%.ya?ml$", ""))
+    local idx = 0
+    while true do
+        local sub = capture("/sbin/uci -q get openclash.@config_subscribe[" .. idx .. "].name 2>/dev/null"):gsub("%s+$", "")
+        if sub == "" then break end
+        if sub == base then
+            sys.exec("/sbin/uci delete openclash.@config_subscribe[" .. idx .. "]")
+            sys.exec("/sbin/uci commit openclash")
+            break
+        end
+        idx = idx + 1
+    end
+    return reply({ deleted = name })
+end
+
+local function manage_watchdog(body)
+    local action_name = type(body) == "table" and tostring(body.action or "status") or "status"
+    local cfg = load_json_file(WATCHDOG_FILE, { enabled = false, group = "🎯 最终出口" })
+    if action_name == "set" then
+        local enabled = body.enabled == true
+        local group = tostring(body.group or cfg.group or "🎯 最终出口")
+        if not valid_group_target(group) then group = "🎯 最终出口" end
+        cfg = { enabled = enabled, group = group, updatedAt = os.time() }
+        fs.mkdirr("/etc/ilink")
+        fs.writefile(WATCHDOG_FILE, json.stringify(cfg))
+
+        local cron_path = "/etc/crontabs/root"
+        local existing = fs.readfile(cron_path) or ""
+        local kept = {}
+        for line in (existing .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+            if line ~= "" and not line:find("# ilink-watchdog", 1, true) then
+                kept[#kept + 1] = line
+            end
+        end
+        if enabled then
+            kept[#kept + 1] = "*/5 * * * * /usr/bin/lua /usr/lib/ilink/openclash.lua --watchdog >/dev/null 2>&1 # ilink-watchdog"
+        end
+        fs.writefile(cron_path, table.concat(kept, "\n") .. (#kept > 0 and "\n" or ""))
+        sys.call("/etc/init.d/cron reload >/dev/null 2>&1")
+    end
+
+    local history = {}
+    local log_raw = fs.readfile("/tmp/ilink-failover.log") or ""
+    for line in log_raw:gmatch("[^\r\n]+") do
+        history[#history + 1] = line
+        if #history > 20 then table.remove(history, 1) end
+    end
+    return reply({
+        enabled = cfg.enabled == true,
+        group = cfg.group or "🎯 最终出口",
+        history = history,
+    })
+end
+
+local function read_openclash_logs(body)
+    local count = tonumber(type(body) == "table" and body.lines or 60) or 60
+    count = math.max(10, math.min(120, math.floor(count)))
+    local raw = fs.readfile("/tmp/openclash.log") or ""
+    local lines = {}
+    for line in raw:gmatch("[^\r\n]+") do
+        if #line > 280 then line = line:sub(1, 280) .. "..." end
+        lines[#lines + 1] = line
+        if #lines > count then table.remove(lines, 1) end
+    end
+    return reply({ lines = lines })
+end
+
 local function start_upgrade()
     local running = {}
     for _, item in ipairs({
-        { name = "openclash", process = "clash" },
-        { name = "alist", process = "alist" },
-        { name = "aria2", process = "aria2c" },
-        { name = "qbittorrent", process = "qbittorrent-nox" },
-        { name = "fastnet", process = "FastNet" },
-        { name = "ddnsto", process = "ddnsto" }
+        { name = "openclash", procs = { "clash" } },
+        { name = "alist", procs = { "alist" } },
+        { name = "aria2", procs = { "aria2c" } },
+        { name = "qbittorrent", procs = { "qbittorrent-nox" } },
+        { name = "fastnet", procs = { "FastNet" } },
+        { name = "ddnsto", procs = { "ddnsto", "ddnstod" } }
     }) do
-        if sys.call("pidof " .. item.process .. " >/dev/null 2>&1") == 0 then
+        if service_is_running(item.procs) then
             running[#running + 1] = item.name
         end
     end
@@ -437,6 +1233,26 @@ local function call(method)
     if method == "exec" then return run_command(body.command) end
     if method == "upgrade" then return start_upgrade() end
     if method == "upgrade-status" then return upgrade_status() end
+
+    if method == "service-control" then return service_control(body) end
+    if method == "logs" then return read_system_logs(body) end
+    if method == "wol" then return send_wol(body) end
+    if method == "ports" then return read_ports() end
+    if method == "tunnel-cert" then return read_tunnel_cert() end
+    if method == "disk-health" then return disk_health() end
+    if method == "disk-action" then return disk_action(body) end
+    if method == "client-policies" then
+        return reply({ policies = sorted_policies(load_json_file(CLIENT_POLICIES_FILE, {})) })
+    end
+    if method == "client-policy" then return set_client_policy(body) end
+    if method == "openclash-rules" then
+        return reply({ rules = load_json_file(OC_RULES_FILE, {}) })
+    end
+    if method == "openclash-rule" then return set_openclash_rule(body) end
+    if method == "openclash-import" then return import_openclash_config(body) end
+    if method == "openclash-delete" then return delete_openclash_config(body) end
+    if method == "openclash-watchdog" then return manage_watchdog(body) end
+    if method == "openclash-logs" then return read_openclash_logs(body) end
 
     if method == "network-snapshot" then
         local name = net_snapshot()
@@ -509,13 +1325,33 @@ if arg[1] == "list" then
         ipcheck = { sample = false },
         exec = { command = "" },
         upgrade = { confirm = false },
-        ["upgrade-status"] = { tail = 0 }
+        ["upgrade-status"] = { tail = 0 },
+        ["service-control"] = { id = "", op = "" },
+        logs = { filter = "", lines = 0 },
+        wol = { mac = "", iface = "" },
+        ports = { sample = false },
+        ["tunnel-cert"] = { sample = false },
+        ["disk-health"] = { sample = false },
+        ["disk-action"] = { op = "" },
+        ["client-policies"] = { sample = false },
+        ["client-policy"] = { ip = "", mac = "", policy = "", limitMbps = 0 },
+        ["openclash-rules"] = { sample = false },
+        ["openclash-rule"] = { target = "", action = "", group = "" },
+        ["openclash-import"] = { name = "", url = "", autoUpdate = false },
+        ["openclash-delete"] = { name = "" },
+        ["openclash-watchdog"] = { action = "", enabled = false, group = "" },
+        ["openclash-logs"] = { lines = 0 }
     })
 elseif arg[1] == "call" then
     call(arg[2])
 elseif arg[1] == "--test-exports" then
     return {
         build_watchdog_cmd = build_watchdog_cmd,
+        parse_upnp_leases = parse_upnp_leases,
+        parse_x509_not_after = parse_x509_not_after,
+        parse_smartctl = parse_smartctl,
+        render_custom_rules = render_custom_rules,
+        build_nft_script = build_nft_script,
     }
 else
     reply({ error = "usage: list|call <method>" })
