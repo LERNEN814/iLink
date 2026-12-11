@@ -288,11 +288,11 @@ abstract final class ILinkGlyphs {
   ]);
 
   static const refresh = Glyph([
-    GlyphArc(12, 12, 8.3, -2.5, 4.7),
+    GlyphArc(12, 12, 7.4, 0.62, 5.16, role: GlyphRole.line),
     GlyphPolyline([
-      GlyphVertex(15.5, 3.7),
-      GlyphVertex(20.2, 4.2, 0.6),
-      GlyphVertex(19.6, 8.8),
-    ]),
+      GlyphVertex(18.48, 4.35),
+      GlyphVertex(18.48, 8.43, 0.3),
+      GlyphVertex(14.40, 8.43),
+    ], role: GlyphRole.line),
   ]);
 }

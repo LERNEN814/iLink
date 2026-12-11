@@ -94,6 +94,35 @@ local function held_packages()
     return held
 end
 
+local function opkg_lists_empty()
+    local dir = fs.dir("/tmp/opkg-lists")
+    if not dir then return true end
+    for entry in dir do
+        if entry ~= "." and entry ~= ".." and entry ~= "lock" then
+            local meta = fs.stat("/tmp/opkg-lists/" .. entry)
+            if meta and meta.type == "reg" then return false end
+        end
+    end
+    return true
+end
+
+local OPKG_STAMP = "/tmp/ilink-opkg-updated"
+
+local function refresh_opkg_lists(force)
+    local now = os.time()
+    local meta = fs.stat(OPKG_STAMP)
+    local age = meta and meta.mtime and (now - meta.mtime) or 999999
+    local empty = opkg_lists_empty()
+    if empty or (force and age >= 60) or age >= 600 then
+        local code = sys.call("timeout 22 /bin/opkg update >/dev/null 2>&1")
+        if code == 0 or not opkg_lists_empty() then
+            fs.writefile(OPKG_STAMP, tostring(now))
+            return true
+        end
+    end
+    return false
+end
+
 local function upgradable_summary()
     local held = held_packages()
     local names = {}
@@ -438,8 +467,14 @@ local function call(method)
     end
 
     if method == "updates" then
+        local did_refresh = refresh_opkg_lists(body.refresh == true)
         local names, pinned = upgradable_summary()
-        return reply({ count = #names, packages = names, pinned = pinned })
+        return reply({
+            count = #names,
+            packages = names,
+            pinned = pinned,
+            refreshed = did_refresh,
+        })
     end
 
     if method == "subscription-info" then

@@ -308,15 +308,16 @@ class FileEntry {
   );
 }
 
-/// Orders proxy groups for the tab strip: the two everyday selectors first,
-/// GLOBAL last, everything else in the gateway's order between them.
+/// Orders proxy groups for the tab strip: `最终出口` first, then the two
+/// everyday selectors, `GLOBAL` last, everything else in the gateway's order.
 List<ProxyGroup> orderedProxyGroups(List<ProxyGroup> groups) {
   int rank(ProxyGroup group) {
     final name = group.name.toUpperCase();
-    if (group.name.contains('节点选择')) return 0;
-    if (group.name.contains('自动选择')) return 1;
-    if (name.contains('GLOBAL')) return 3;
-    return 2;
+    if (group.name.contains('最终出口')) return 0;
+    if (group.name.contains('节点选择')) return 1;
+    if (group.name.contains('自动选择')) return 2;
+    if (name.contains('GLOBAL')) return 4;
+    return 3;
   }
 
   final indexed = groups.indexed.toList()

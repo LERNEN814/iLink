@@ -35,7 +35,7 @@ start_service() {
         -p 127.0.0.1:8089 -s "$lan_ip:8443" \
         -C /etc/ilink/uhttpd.crt -K /etc/ilink/uhttpd.key \
         -F /v1=http://127.0.0.1:8090 \
-        -N 32 -t 3600 -T 30
+        -N 32 -t 3600 -T 150
     procd_set_param respawn 3600 5 5
     procd_set_param stderr 1
     procd_close_instance

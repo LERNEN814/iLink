@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.1 — 2026-12-11
+
+细节修复与网关体检/更新增强版。**建议更新网关**（放宽 `uhttpd` 超时并新增多源 UDP STUN 回退与自动刷新 `opkg` 索引）。
+
+- **网络体检修复**：将 `uhttpd -F` 的网络超时从 30s 放宽至 150s（`fastnet.lua` 放宽至 120s），解决 `快速体检` 在 ~46s 时被网关掐断返回 503 的问题；新增纯 Lua RFC 5389/5780 UDP STUN 多源探测回退（优先 `stun.miwifi.com` / `stun.cloudflare.com`），解决内置 `stun1.ddnsto.com` 超时问题并完整展示公网映射与 IPv6 状态；
+- **软件包更新修复**：网关 `updates` 接口在 `/tmp/opkg-lists` 为空或过期时自动执行 `opkg update` 后再汇总可更新软件包，客户端同步区分「尚未检查」「已是最新」与「N 个可更新」；
+- **顶栏刷新按钮重绘**：重写圆形质感 `ILinkRefreshButton` 与对齐的 `ILinkGlyphs.refresh`，修复圆弧与箭头错位分离问题；
+- **代理规则组排序优化**：`orderedProxyGroups` 将「最终出口」分组置顶在第一位，方便切换常用出站节点。
+
 ## v1.1.0 — 2026-12-10
 
 全面性能优化、安全与交互修复、以及 Liquid Glass UI 重塑。**需要更新网关**（常驻守护进程 `ilinkd.lua` + `uhttpd -F`）。

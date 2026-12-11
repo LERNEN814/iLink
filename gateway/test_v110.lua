@@ -63,4 +63,22 @@ arg[1] = saved_arg1
 local cmd = action.build_watchdog_cmd(120, "/tmp/ilink-network-confirmed", "/etc/ilink/network-backups/network-prev", "/etc/config/network")
 assert(cmd:find("if [ ! -f '/tmp/ilink-network-confirmed' ]; then cp '/etc/ilink/network-backups/network-prev'", 1, true))
 
+local fn = require "fastnet"
+assert(fn._bxor(0x2112, 0x35d6) == 0x14c4)
+local txid = "123456789012"
+local xport = fn._bxor(54321, 0x2112)
+local xip1 = fn._bxor(203, 0x21)
+local xip2 = fn._bxor(0, 0x12)
+local xip3 = fn._bxor(113, 0xa4)
+local xip4 = fn._bxor(5, 0x42)
+local pkt = string.char(
+    0x01, 0x01, 0x00, 24, 0x21, 0x12, 0xa4, 0x42
+) .. txid .. string.char(
+    0x00, 0x20, 0x00, 0x08, 0x00, 0x01, math.floor(xport / 256), xport % 256, xip1, xip2, xip3, xip4,
+    0x80, 0x2c, 0x00, 0x08, 0x00, 0x01, 0x0d, 0x97, 1, 2, 3, 4
+)
+local stun = fn._parse_stun_response(pkt, txid)
+assert(stun and stun.ip == "203.0.113.5" and stun.port == 54321, "STUN XOR-MAPPED-ADDRESS must decode")
+assert(stun.otherIp == "1.2.3.4" and stun.otherPort == 3479, "STUN OTHER-ADDRESS must decode")
+
 print("Gateway v1.1.0 regression tests: OK")

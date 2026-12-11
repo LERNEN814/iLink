@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/glyph.dart';
@@ -111,13 +113,9 @@ class _ILinkPageState extends State<ILinkPage> {
             const SizedBox(width: 4),
           ],
           if (widget.onRefresh != null) ...[
-            p.AppBarActionButton(
-              data: p.IconButtonData(
-                glyph: ILinkGlyphs.refresh,
-                tooltip: '刷新',
-                isLoading: widget.refreshing,
-                onPressed: widget.onRefresh,
-              ),
+            ILinkRefreshButton(
+              refreshing: widget.refreshing,
+              onPressed: widget.onRefresh,
             ),
             const SizedBox(width: 8),
           ] else
@@ -692,6 +690,111 @@ class ILinkLoading extends StatelessWidget {
       ),
     ),
   );
+}
+
+class ILinkRefreshButton extends StatelessWidget {
+  const ILinkRefreshButton({
+    super.key,
+    required this.onPressed,
+    this.refreshing = false,
+  });
+
+  final VoidCallback? onPressed;
+  final bool refreshing;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = p.Theme.of(context).colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final enabled = !refreshing && onPressed != null;
+    final fillColor = scheme.surfaceContainerHighest.withValues(
+      alpha: dark ? 0.58 : 0.78,
+    );
+    final rimColor = const Color(
+      0xFFFFFFFF,
+    ).withValues(alpha: dark ? 0.10 : 0.72);
+    final iconColor = enabled
+        ? scheme.onSurface
+        : scheme.onSurface.withValues(alpha: 0.38);
+
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: '刷新',
+      child: ILinkSpringPress(
+        onTap: enabled ? onPressed : null,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: fillColor,
+                border: Border.all(color: rimColor, width: 0.8),
+              ),
+              child: Center(
+                child: refreshing
+                    ? const p.ActivityIndicator(size: 18)
+                    : CustomPaint(
+                        size: const Size.square(20),
+                        painter: _RefreshIconPainter(iconColor),
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RefreshIconPainter extends CustomPainter {
+  const _RefreshIconPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const startAngle = 0.62;
+    const sweepAngle = 5.16;
+    const endAngle = startAngle + sweepAngle - 2 * math.pi;
+
+    final side = size.shortestSide;
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = side * 0.31;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.1
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius),
+      startAngle,
+      sweepAngle,
+      false,
+      paint,
+    );
+
+    final tip = Offset(
+      center.dx + radius * math.cos(endAngle),
+      center.dy + radius * math.sin(endAngle),
+    );
+    final barb = radius * 0.56;
+    final arrow = Path()
+      ..moveTo(tip.dx, tip.dy - barb)
+      ..lineTo(tip.dx, tip.dy)
+      ..lineTo(tip.dx - barb, tip.dy);
+    canvas.drawPath(arrow, paint);
+  }
+
+  @override
+  bool shouldRepaint(_RefreshIconPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 class ILinkEmpty extends StatelessWidget {

@@ -71,7 +71,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      await tester.tap(find.byType(p.AppBarActionButton).last);
+      await tester.tap(find.byType(ILinkRefreshButton).last);
       expect(refreshed, 1);
 
       // Back at the top: resting header returns.

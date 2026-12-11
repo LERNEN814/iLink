@@ -14,6 +14,7 @@ import 'package:luci_mobile/ilink/ilink_models.dart';
 import 'package:luci_mobile/ilink/ilink_settings.dart';
 import 'package:luci_mobile/ilink/ilink_theme.dart';
 import 'package:luci_mobile/ilink/ilink_traffic.dart';
+import 'package:luci_mobile/ilink/ilink_widgets.dart';
 
 const _token =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -277,5 +278,63 @@ void main() {
         }
       },
     );
+
+    test('orderedProxyGroups places 最终出口 strictly first', () {
+      final ordered = orderedProxyGroups([
+        const ProxyGroup(
+          name: 'GLOBAL',
+          type: 'Selector',
+          now: 'DIRECT',
+          nodes: [],
+        ),
+        const ProxyGroup(name: '节点选择', type: 'Selector', now: 'A', nodes: []),
+        const ProxyGroup(name: '自动选择', type: 'URLTest', now: 'B', nodes: []),
+        const ProxyGroup(
+          name: '🎯 最终出口',
+          type: 'Selector',
+          now: 'C',
+          nodes: [],
+        ),
+        const ProxyGroup(
+          name: '🐟 漏网之鱼',
+          type: 'Selector',
+          now: '🎯 最终出口',
+          nodes: [],
+        ),
+      ]);
+      expect(ordered.map((g) => g.name).toList(), [
+        '🎯 最终出口',
+        '节点选择',
+        '自动选择',
+        '🐟 漏网之鱼',
+        'GLOBAL',
+      ]);
+    });
+
+    testWidgets('ILinkRefreshButton renders and invokes callback', (
+      tester,
+    ) async {
+      var taps = 0;
+      await tester.pumpWidget(
+        p.PrismApp(
+          theme: ILinkTheme.of(Brightness.dark),
+          darkTheme: ILinkTheme.of(Brightness.dark),
+          themeMode: p.ThemeMode.dark,
+          localizationsDelegates: const [ILinkUiLocalizations.delegate],
+          builder: (context, child) {
+            final size = MediaQuery.sizeOf(context);
+            return p.ViewScope(size: size, isMobile: true, child: child!);
+          },
+          home: p.Surface(
+            child: Center(child: ILinkRefreshButton(onPressed: () => taps++)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ILinkRefreshButton));
+      await tester.pump();
+      expect(taps, 1);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

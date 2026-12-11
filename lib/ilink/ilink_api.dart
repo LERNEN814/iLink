@@ -332,6 +332,8 @@ class ILinkGatewayClient {
                 ? const Duration(minutes: 5)
                 : route.startsWith('v1/fastnet/')
                 ? const Duration(minutes: 3)
+                : route == 'v1/system/updates'
+                ? const Duration(seconds: 60)
                 : route == 'v1/openclash/ipcheck' ||
                       route == 'v1/openclash/group-delay' ||
                       route == 'v1/system/exec'

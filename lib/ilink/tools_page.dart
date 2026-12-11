@@ -33,6 +33,7 @@ class _ToolsState extends ConsumerState<ToolsPage> {
   bool _downloading = false;
   String? _removingJobId;
   bool _checkingUpdates = false;
+  bool _updatesChecked = false;
   String? _updateError;
   bool _upgrading = false;
   String _upgradeState = 'idle';
@@ -282,9 +283,17 @@ class _ToolsState extends ConsumerState<ToolsPage> {
       ).updates();
       if (mounted) {
         setState(() {
+          _updatesChecked = true;
           _updates = check.packages;
           _pinnedUpdates = check.pinned;
         });
+        showILinkToast(
+          context,
+          check.packages.isEmpty
+              ? '当前软件包均已是最新'
+              : '发现 ${check.packages.length} 个可更新软件包',
+          isSuccess: true,
+        );
       }
     } catch (error) {
       if (mounted) setState(() => _updateError = error.toString());
@@ -331,6 +340,11 @@ class _ToolsState extends ConsumerState<ToolsPage> {
     'publicIp' || 'externalIp' => '公网 IP',
     'ipv6' || 'hasIpv6' => 'IPv6 支持',
     'ipv6Address' => 'IPv6 地址',
+    'ipv6Info' => 'IPv6 状态',
+    'mappedAddress' => '公网映射',
+    'stunServer' => 'STUN 服务器',
+    'mapping' => '映射行为',
+    'filtering' => '过滤行为',
     'error' => '异常信息',
     _ => key,
   };
@@ -626,11 +640,13 @@ class _ToolsState extends ConsumerState<ToolsPage> {
                     ),
                   ),
                   Text(
-                    _updates.isEmpty
-                        ? (_pinnedUpdates > 0
-                              ? '$_pinnedUpdates 个由系统锁定'
-                              : '尚未检查')
-                        : '${_updates.length} 个可更新',
+                    !_updatesChecked
+                        ? '尚未检查'
+                        : _updates.isNotEmpty
+                        ? '${_updates.length} 个可更新'
+                        : _pinnedUpdates > 0
+                        ? '已是最新（$_pinnedUpdates 个系统锁定）'
+                        : '已是最新',
                     style: p.AppTextStyle.caption1
                         .of(context)
                         .copyWith(color: scheme.onSurfaceVariant),

@@ -168,7 +168,7 @@ end
 function M.updates()
     local connection = require("ubus").connect()
     if connection then
-        local result, code = connection:call("ilink-action", "updates", {})
+        local result, code = connection:call("ilink-action", "updates", { refresh = true })
         connection:close()
         if result and (not code or code == 0) and type(result.packages) == "table" then
             return result
