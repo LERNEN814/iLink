@@ -10,8 +10,10 @@ local function response(value)
     return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" .. chunked
 end
 
+local last_port
 package.preload["nixio"] = function()
-    return { connect = function()
+    return { connect = function(_, port)
+        last_port = port
         local position = 1
         return {
             setopt = function() end,
@@ -57,9 +59,13 @@ io.open = function(path)
     return { read = function() return secret .. "\n" end, close = function() end }
 end
 
-local clash = require "openclash"
+package.loaded["ubus"] = nil
+package.preload["ubus"] = function() return { connect = function() return nil end } end
+local clash = assert(loadfile("gateway/openclash.lua"))()
 local status = clash.status()
 assert(status.running and status.version == "test-core")
+assert(status.backend == "openclash")
+assert(last_port == 9090)
 assert(status.connections == 1 and status.download == 3)
 assert(status.config == "test.yaml")
 assert(not json.stringify(status):find(secret, 1, true))
@@ -86,4 +92,31 @@ assert(not pcall(clash.close, { id = "../configs" }))
 assert(clash.mode({ mode = "Global" }).mode == "global")
 assert(requests[#requests]:find("PATCH /configs", 1, true))
 assert(not pcall(clash.mode, { mode = "invalid" }))
-print("OpenClash chunked HTTP, filtering and fixed-route tests: OK")
+
+-- Retuor backend via ubus proxy-meta (custom controller port & config name)
+package.loaded["openclash"] = nil
+package.loaded["ubus"] = nil
+package.preload["ubus"] = function()
+    return { connect = function()
+        return {
+            call = function(_, obj, method)
+                if obj == "ilink-action" and method == "proxy-meta" then
+                    return {
+                        backend = "retuor",
+                        config = "r3s-openclash.yaml",
+                        controllerPort = 19090,
+                        configDir = "/etc/retuor/config",
+                    }, 0
+                end
+                return {}, 0
+            end,
+            close = function() end,
+        }
+    end }
+end
+local retuor_clash = assert(loadfile("gateway/openclash.lua"))()
+local r_status = retuor_clash.status()
+assert(r_status.backend == "retuor", "expected retuor backend, got " .. tostring(r_status.backend))
+assert(r_status.config == "r3s-openclash.yaml")
+assert(last_port == 19090)
+print("OpenClash & Retuor chunked HTTP, filtering and fixed-route tests: OK")

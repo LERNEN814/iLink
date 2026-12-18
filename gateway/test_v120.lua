@@ -3,7 +3,12 @@ package.path = "gateway/?.lua;" .. package.path
 local fake_files = {
     ["/proc/101/comm"] = "ddnstod\n",
     ["/proc/102/comm"] = "clash\n",
+    ["/etc/config/openclash"] = "config openclash 'config'\n\toption enable '1'\nconfig config_subscribe\n\toption name 'ocsub'\n\toption address 'https://oc.example/sub'\n",
 }
+local fake_stats = {
+    ["/etc/init.d/openclash"] = { type = "reg" },
+}
+local proc_list = { "101", "102" }
 
 package.preload["luci.jsonc"] = package.preload["luci.jsonc"] or function()
     return {
@@ -27,14 +32,13 @@ end
 package.preload["nixio.fs"] = package.preload["nixio.fs"] or function()
     return {
         readfile = function(path) return fake_files[path] end,
-        stat = function(_) return nil end,
+        stat = function(path) return fake_stats[path] end,
         dir = function(path)
             if path == "/proc" then
-                local list = { "101", "102" }
                 local idx = 0
                 return function()
                     idx = idx + 1
-                    return list[idx]
+                    return proc_list[idx]
                 end
             end
             return function() return nil end
@@ -91,5 +95,30 @@ for _, item in ipairs(svcs) do
     if item.id == "openclash" and item.running == true then oc_ok = true end
 end
 assert(ddnsto_ok and oc_ok, "ddnstod and clash processes must both report running")
+assert(action.proxy_cfg().backend == "openclash")
+assert(action.subscription_url("ocsub") == "https://oc.example/sub")
 
-print("Gateway v1.2.0 regression tests: OK")
+-- 7. Retuor dual-backend detection, subscription lookup, and stopped state
+fake_stats["/etc/init.d/retuor"] = { type = "reg" }
+fake_files["/etc/config/retuor"] = "config retuor 'main'\n\toption enabled '1'\nconfig subscription\n\toption name 'rsub'\n\toption url 'https://retuor.example/sub'\n"
+fake_files["/etc/config/openclash"] = "config openclash 'config'\n\toption enable '0'\n"
+fake_files["/proc/102/comm"] = "mihomo\n"
+local r_cfg = action.proxy_cfg()
+assert(r_cfg.backend == "retuor" and r_cfg.config_dir == "/etc/retuor/config")
+assert(r_cfg.custom_rules == "/etc/retuor/custom/rules.list" and r_cfg.log_file == "/tmp/retuor.log")
+assert(action.subscription_url("rsub") == "https://retuor.example/sub")
+local r_svcs = sysinfo.services().services
+local retuor_up = false
+for _, item in ipairs(r_svcs) do
+    if item.id == "openclash" and item.label == "Retuor" and item.running == true then retuor_up = true end
+end
+assert(retuor_up, "mihomo process must report Retuor running")
+proc_list = { "101" }
+local r_stopped = sysinfo.services().services
+local retuor_down = false
+for _, item in ipairs(r_stopped) do
+    if item.id == "openclash" and item.label == "Retuor" and item.running == false then retuor_down = true end
+end
+assert(retuor_down, "stopped Retuor must keep Retuor label and report running=false")
+
+print("Gateway v1.2.0 & Retuor dual-backend regression tests: OK")

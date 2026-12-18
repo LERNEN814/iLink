@@ -45,13 +45,22 @@ for module in urlcode ilink_util openclash files fastnet alist downloader system
     chmod 0750 "/usr/lib/ilink/$module.lua"
 done
 
-SECRET=$(uci -q get openclash.config.dashboard_password || true)
+SECRET=""
+CONFIG=""
+if [ -f /etc/init.d/retuor ] && { [ "$(uci -q get retuor.main.enabled || true)" = "1" ] || [ ! -f /etc/init.d/openclash ] || [ "$(uci -q get openclash.config.enable || true)" != "1" ]; }; then
+    SECRET=$(uci -q get retuor.main.controller_secret || true)
+    CONFIG=$(uci -q get retuor.main.config_file || true)
+    if [ -n "$CONFIG" ]; then
+        CONFIG="/etc/retuor/config/${CONFIG##*/}"
+    fi
+fi
+[ -n "$SECRET" ] || SECRET=$(uci -q get openclash.config.dashboard_password || true)
 if [ -n "$SECRET" ]; then
     printf '%s\n' "$SECRET" > /etc/ilink/clash_secret
     chown root:ilink /etc/ilink/clash_secret
     chmod 0640 /etc/ilink/clash_secret
 fi
-CONFIG=$(uci -q get openclash.config.config_path || true)
+[ -n "$CONFIG" ] || CONFIG=$(uci -q get openclash.config.config_path || true)
 if [ -n "$CONFIG" ]; then
     printf '%s\n' "$CONFIG" > /etc/ilink/clash_config
     chown root:ilink /etc/ilink/clash_config

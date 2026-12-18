@@ -5,13 +5,43 @@ local sys = require "luci.sys"
 local M = {}
 
 local SERVICES = {
-    { id = "openclash", procs = { "clash" }, label = "OpenClash" },
+    { id = "openclash", procs = { "mihomo", "clash" }, label = "OpenClash" },
     { id = "alist", procs = { "alist" }, label = "AList" },
     { id = "aria2", procs = { "aria2c" }, label = "Aria2" },
     { id = "qbittorrent", procs = { "qbittorrent-nox" }, label = "qBittorrent" },
     { id = "fastnet", procs = { "FastNet" }, label = "FastNet" },
     { id = "ddnsto", procs = { "ddnsto", "ddnstod" }, label = "DDNSTO" }
 }
+
+local function openclash_uci_enabled()
+    local raw = fs.readfile("/etc/config/openclash")
+    if not raw then return nil end
+    local in_sec = false
+    for line in raw:gmatch("[^\r\n]+") do
+        local st = line:match("^config%s+([%w_%-]+)")
+        if st then
+            in_sec = (st == "openclash")
+        elseif in_sec then
+            local val = line:match("^%s*option%s+enable%s+['\"]?([^'\"%s]+)['\"]?")
+            if val then return val == "1" end
+        end
+    end
+    return nil
+end
+
+local function proxy_service_state(active)
+    local mihomo_up = active["mihomo"] == true
+    local clash_up = active["clash"] == true
+    local retuor_installed = fs.stat and fs.stat("/etc/init.d/retuor") ~= nil
+    local oc_installed = fs.stat and fs.stat("/etc/init.d/openclash") ~= nil
+    local oc_enabled = openclash_uci_enabled()
+    local is_retuor = mihomo_up
+        or (not clash_up and retuor_installed and (not oc_installed or oc_enabled ~= true))
+    if is_retuor then
+        return "Retuor", mihomo_up
+    end
+    return "OpenClash", clash_up
+end
 
 -- Single-pass /proc scan replaces six sequential `pidof` subshell forks.
 local function running_processes()
@@ -47,13 +77,18 @@ function M.services()
     local active = running_processes()
     local result = {}
     for _, service in ipairs(SERVICES) do
+        local label = service.label
         local is_up = false
-        for _, p in ipairs(service.procs) do
-            if active[p] == true then is_up = true; break end
+        if service.id == "openclash" then
+            label, is_up = proxy_service_state(active)
+        else
+            for _, p in ipairs(service.procs) do
+                if active[p] == true then is_up = true; break end
+            end
         end
         result[#result + 1] = {
             id = service.id,
-            label = service.label,
+            label = label,
             running = is_up
         }
     end

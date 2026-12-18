@@ -16,9 +16,141 @@ local function valid_connection(value)
     return type(value) == "string" and value:match("^[%x%-]+$") and #value <= 64
 end
 
+local function read_uci_option(path, section_type, section_name, key)
+    local raw = fs.readfile and fs.readfile(path)
+    if not raw then return nil end
+    local in_sec = false
+    for line in raw:gmatch("[^\r\n]+") do
+        local st, sn = line:match("^config%s+([%w_%-]+)%s+['\"]?([%w_%-]+)['\"]?")
+        if not st then
+            st = line:match("^config%s+([%w_%-]+)%s*$")
+        end
+        if st then
+            if section_name then
+                in_sec = (st == section_type and sn == section_name)
+            else
+                in_sec = (st == section_type)
+            end
+        elseif in_sec then
+            local k, v = line:match("^%s*option%s+([%w_%-]+)%s+(.*)$")
+            if k == key then
+                v = v:gsub("^%s+", ""):gsub("%s+$", "")
+                local sq = v:match("^'([^']*)'$")
+                if sq then return sq end
+                local dq = v:match('^"([^"]*)"$')
+                if dq then return dq end
+                return v
+            end
+        end
+    end
+    return nil
+end
+
+local function process_running(names)
+    if not fs.dir or not fs.readfile then return false end
+    local wanted = {}
+    for _, name in ipairs(names) do wanted[name] = true end
+    local dir = fs.dir("/proc")
+    if not dir then return false end
+    for entry in dir do
+        if entry:match("^%d+$") then
+            local comm = fs.readfile("/proc/" .. entry .. "/comm")
+            if comm and wanted[(comm:gsub("%s+$", ""))] then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local cached_meta
+local cached_meta_at = 0
+
+local function invalidate_meta()
+    cached_meta = nil
+    cached_meta_at = 0
+end
+
+local function fallback_meta()
+    local backend
+    local retuor_enabled = read_uci_option("/etc/config/retuor", "retuor", "main", "enabled")
+    local oc_enabled = read_uci_option("/etc/config/openclash", "openclash", "config", "enable")
+    local has_retuor = fs.stat and fs.stat("/etc/init.d/retuor") ~= nil
+    local has_oc = fs.stat and fs.stat("/etc/init.d/openclash") ~= nil
+
+    if retuor_enabled == "1" then
+        backend = "retuor"
+    elseif oc_enabled == "1" then
+        backend = "openclash"
+    elseif process_running({ "mihomo" }) then
+        backend = "retuor"
+    elseif process_running({ "clash" }) then
+        backend = "openclash"
+    elseif has_retuor and (not has_oc or oc_enabled ~= "1") then
+        backend = "retuor"
+    else
+        backend = "openclash"
+    end
+
+    local port, config_name, config_dir
+    if backend == "retuor" then
+        port = tonumber(read_uci_option("/etc/config/retuor", "retuor", "main", "controller_port")) or 9090
+        config_name = read_uci_option("/etc/config/retuor", "retuor", "main", "config_file") or ""
+        config_dir = "/etc/retuor/config"
+    else
+        port = tonumber(read_uci_option("/etc/config/openclash", "openclash", "config", "cn_port")) or 9090
+        config_name = read_uci_option("/etc/config/openclash", "openclash", "config", "config_path") or ""
+        config_dir = "/etc/openclash/config"
+    end
+    if config_name == "" then
+        config_name = (fs.readfile("/etc/ilink/clash_config") or ""):gsub("%s+", "")
+    end
+    return {
+        backend = backend,
+        controllerPort = port,
+        config = config_name ~= "" and fs.basename(config_name) or "",
+        configDir = config_dir,
+    }
+end
+
+local function proxy_meta()
+    local now = os.time()
+    if cached_meta and (now - cached_meta_at) < 5 then
+        return cached_meta
+    end
+    local ok_u, ubus = pcall(require, "ubus")
+    if ok_u and ubus then
+        local conn = ubus.connect()
+        if conn then
+            local result, code = conn:call("ilink-action", "proxy-meta", { sample = false })
+            conn:close()
+            if type(result) == "table" and (not code or code == 0) and
+                (result.backend == "retuor" or result.backend == "openclash") then
+                local port = tonumber(result.controllerPort) or 9090
+                if port < 1 or port > 65535 then port = 9090 end
+                cached_meta = {
+                    backend = result.backend,
+                    controllerPort = port,
+                    config = fs.basename(tostring(result.config or "")),
+                    configDir = tostring(result.configDir or (result.backend == "retuor" and "/etc/retuor/config" or "/etc/openclash/config")),
+                }
+                cached_meta_at = now
+                return cached_meta
+            end
+        end
+    end
+    cached_meta = fallback_meta()
+    cached_meta_at = now
+    return cached_meta
+end
+
 local function connection()
-    local socket = nixio.connect("127.0.0.1", 9090)
-    if not socket then error("OpenClash is not reachable") end
+    local meta = proxy_meta()
+    local socket = nixio.connect("127.0.0.1", meta.controllerPort)
+    if not socket then
+        local label = meta.backend == "retuor" and "Retuor" or "OpenClash"
+        error(label .. " is not reachable")
+    end
     socket:setopt("socket", "rcvtimeo", 15)
     socket:setopt("socket", "sndtimeo", 10)
     return socket
@@ -91,17 +223,16 @@ local function clean_node(node, with_now)
 end
 
 local function current_config()
-    local handle = io.popen("uci -q get openclash.config.config_path 2>/dev/null")
-    local value = handle and handle:read("*l") or ""
-    if handle then handle:close() end
-    value = (value or ""):gsub("%s+", "")
-    if value == "" then
-        value = (fs.readfile("/etc/ilink/clash_config") or ""):gsub("%s+", "")
+    local meta = proxy_meta()
+    if meta.config and meta.config ~= "" then
+        return meta.config
     end
+    local value = (fs.readfile("/etc/ilink/clash_config") or ""):gsub("%s+", "")
     return fs.basename(value)
 end
 
 function M.status()
+    local meta = proxy_meta()
     local version = request("GET", "/version")
     local config = request("GET", "/configs")
     local connections = request("GET", "/connections")
@@ -112,10 +243,11 @@ function M.status()
     end
     return {
         running = true,
+        backend = meta.backend,
         version = version.version,
         mode = config.mode,
         mixedPort = config["mixed-port"],
-        config = current_config(),
+        config = meta.config ~= "" and meta.config or current_config(),
         connections = #(connections.connections or {}),
         upload = upload,
         download = download,
@@ -177,28 +309,33 @@ end
 
 function M.configs()
     local entries = {}
-    local current = current_config()
-    for name in fs.dir("/etc/openclash/config") do
-        if name:match("%.ya?ml$") and #name <= 128 and not name:find("%.%.") then
-            local path = "/etc/openclash/config/" .. name
-            local stat = fs.stat(path)
-            if stat and stat.type == "reg" then
-                local remaining, expire = quota_of(path)
-                entries[#entries + 1] = {
-                    name = name,
-                    active = name == current,
-                    size = stat.size or 0,
-                    modified = stat.mtime or 0,
-                    remaining = remaining,
-                    expire = expire
-                }
+    local meta = proxy_meta()
+    local dir_path = meta.configDir
+    local current = meta.config ~= "" and meta.config or current_config()
+    local iter = fs.dir and fs.dir(dir_path)
+    if iter then
+        for name in iter do
+            if name:match("%.ya?ml$") and #name <= 128 and not name:find("%.%.") then
+                local path = dir_path .. "/" .. name
+                local stat = fs.stat(path)
+                if stat and stat.type == "reg" then
+                    local remaining, expire = quota_of(path)
+                    entries[#entries + 1] = {
+                        name = name,
+                        active = name == current,
+                        size = stat.size or 0,
+                        modified = stat.mtime or 0,
+                        remaining = remaining,
+                        expire = expire
+                    }
+                end
             end
         end
     end
     table.sort(entries, function(a, b) return a.name < b.name end)
     local names = {}
     for _, item in ipairs(entries) do names[#names + 1] = item.name end
-    return { configs = names, current = current, entries = entries }
+    return { configs = names, current = current, backend = meta.backend, entries = entries }
 end
 
 local function action(name, arguments)
@@ -215,6 +352,7 @@ function M.service(body)
     if op ~= "start" and op ~= "stop" and op ~= "restart" then
         error("invalid service operation")
     end
+    invalidate_meta()
     return action("openclash", { op = op })
 end
 
@@ -249,6 +387,7 @@ function M.switch_config(body)
     if type(name) ~= "string" or not name:match("^[%w_%-%.]+%.ya?ml$") or name:find("%.%.") then
         error("invalid config name")
     end
+    invalidate_meta()
     return action("switch-config", { name = name })
 end
 

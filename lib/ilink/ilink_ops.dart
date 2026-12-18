@@ -32,6 +32,7 @@ class _ILinkLogViewerPageState extends State<ILinkLogViewerPage> {
   static const _filters = [
     ('all', '全部'),
     ('ilink', 'iLink'),
+    ('retuor', 'Retuor'),
     ('openclash', 'OpenClash'),
     ('ddnsto', 'DDNSTO'),
     ('kernel', '内核'),

@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.4.0 — 2026-12-19
+
+原生适配 [luci-app-retuor](https://github.com/LERNEN814/retuor) 并实现 **Retuor / OpenClash 双后端自动探测**。**需要同步更新网关**（新增 `ubus` 方法 `ilink-action proxy-meta` 与对应 `ubus-acl.json` 授权）。
+
+- **网关双后端适配（保留全部 `/v1/openclash/*` 路由向后兼容）**：
+  - [gateway/openclash.lua](gateway/openclash.lua)：新增带 5 秒缓存的 `proxy_meta()`（调用 `ilink-action proxy-meta`，失败时按 `/proc` 与 UCI 回退），避免非 root 的 `ilink` 账号无法读取 `0600` 权限的 `/etc/config/retuor`；`status()` 与 `configs()` 新增 `backend` 字段并动态读取配置目录、控制器端口及错误提示；切换配置/服务时自动失效缓存。
+  - [gateway/rpcd/ilink-action](gateway/rpcd/ilink-action)：新增 `use_retuor()`、`proxy_cfg()` 与只读 `proxy-meta`；自动适配 Retuor 配置目录（`/etc/retuor/config`）、自定义规则（`/etc/retuor/custom/rules.list` + `retuor.main.enable_custom_rules`）、日志（`/tmp/retuor.log`）、订阅（`retuor.@subscription` 的 `url`/`ua`/`enabled` 及 `updater.sh validate-yaml` 校验）、代理端口/认证（`mixed_port`、`proxy_auth`/`auth_user`/`auth_pass`）、`service-control` 与 `start_upgrade`（`retuor` + `mihomo`）、`switch-config`（同步 `/etc/ilink/clash_config`）与系统日志过滤（新增 `retuor`，`openclash` 过滤在 Retuor 模式下兼容匹配 `retuor`/`mihomo`）。
+  - [gateway/systeminfo.lua](gateway/systeminfo.lua)：服务项 `id="openclash"` 按 `mihomo`/`clash` 进程与 UCI 状态下发 `label: "Retuor"` 或 `"OpenClash"`。
+  - [gateway/ubus-acl.json](gateway/ubus-acl.json) 与 [gateway/install.sh](gateway/install.sh)：为 `ilink` 新增 `proxy-meta` ACL；安装脚本优先从 `retuor` 同步 `/etc/ilink/clash_secret` 与 `/etc/ilink/clash_config`。
+- **客户端 UI 与模型适配**：
+  - [lib/ilink/ilink_feature_models.dart](lib/ilink/ilink_feature_models.dart)：`OpenClashData` 新增可选 `backend` 字段与 `backendLabel` getter。
+  - [lib/ilink/proxy_page.dart](lib/ilink/proxy_page.dart) / [lib/ilink/dashboard_page.dart](lib/ilink/dashboard_page.dart)：将界面标题、弹窗与提示文案动态切换为 `Retuor` / `OpenClash`（未加载时回退为 `代理`）；点击 Retuor 服务日志自动带 `initialFilter: 'retuor'`。
+  - [lib/ilink/ilink_ops.dart](lib/ilink/ilink_ops.dart)：系统日志筛选器新增 `('retuor', 'Retuor')`。
+- **测试与文档**：
+  - 扩充 [gateway/test_openclash.lua](gateway/test_openclash.lua)（修复在已部署设备上 `require` 命中旧模块的问题并新增 Retuor `proxy-meta` 测试）、[gateway/test_v120.lua](gateway/test_v120.lua)（Retuor 探测、订阅解析与停机状态测试）与 [test/ilink_feature_pages_test.dart](test/ilink_feature_pages_test.dart)（`Retuor` 标签渲染用例）；
+  - 全面更新 `README.md` 与 `gateway/README.md`，发布 `iLink-v1.4.0-arm64-v8a-public.apk`、`iLink-gateway-v1.4.0.zip` 与 `SHA256SUMS-v1.4.0`。
+
 ## v1.3.0 — 2026-12-11
 
 架构原理文档补充、项目说明重构与 `arm64-v8a` 双变体构建工具链升级。**本版本 GitHub Release 仅提供功能说明与原理文档，不提供 APK 下载。**

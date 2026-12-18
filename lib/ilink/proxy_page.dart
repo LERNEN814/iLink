@@ -47,6 +47,8 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
   bool _logsExpanded = false;
   bool _logsLoading = false;
 
+  String get _backendLabel => _data?.backendLabel ?? '代理';
+
   @override
   void initState() {
     super.initState();
@@ -221,7 +223,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        'OpenClash 未运行或无响应',
+                        '$_backendLabel 未运行或无响应',
                         style: p.AppTextStyle.title3.of(
                           context,
                           emphasized: true,
@@ -264,7 +266,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                   children: [
                     Expanded(
                       child: Text(
-                        'OpenClash',
+                        data.backendLabel,
                         style: p.AppTextStyle.title3.of(
                           context,
                           emphasized: true,
@@ -686,7 +688,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     if (_data?.mode.toLowerCase() == mode) return;
     final ok = await _confirm(
       '切换模式',
-      '将 OpenClash 切换为 ${_modeLabel(mode)}，现有连接会按新规则重新匹配。',
+      '将 $_backendLabel 切换为 ${_modeLabel(mode)}，现有连接会按新规则重新匹配。',
     );
     if (!ok || !mounted) return;
     await _run(
@@ -699,7 +701,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     if (name == _currentConfig) return;
     final ok = await _confirm(
       '切换配置',
-      '将加载 $name 并重启 OpenClash。重启期间网络会短暂中断，外网访问也会断开数秒。',
+      '将加载 $name 并重启 $_backendLabel。重启期间网络会短暂中断，外网访问也会断开数秒。',
     );
     if (!ok || !mounted) return;
     setState(() => _serviceBusy = true);
@@ -917,7 +919,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
             child: const Text('取消'),
           ),
         ],
-        child: Text('目标：$target\n写入自定义规则后将断开当前匹配连接；如需长期全局接管可在配置页重启 OpenClash。'),
+        child: Text('目标：$target\n写入自定义规则后将断开当前匹配连接；如需长期全局接管可在配置页重启 $_backendLabel。'),
       ),
     );
   }
@@ -933,7 +935,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
         context,
         action == 'remove'
             ? '已移除规则：$target'
-            : (res.reloadRecommended ? '已写入规则（重启 OpenClash 后全面生效）' : '规则已更新'),
+            : (res.reloadRecommended ? '已写入规则（重启 $_backendLabel 后全面生效）' : '规则已更新'),
         isSuccess: true,
       );
     } catch (error) {
@@ -1093,7 +1095,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
       _ => '重启',
     };
     final ok = await _confirm(
-      '$label OpenClash',
+      '$label $_backendLabel',
       op == 'stop' ? '停止后所有代理与透明代理规则失效，可能需要重启才能恢复。' : '$label 期间网络会短暂中断数秒。',
       destructive: op == 'stop',
     );
@@ -1102,7 +1104,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
     try {
       await _service.service(op);
       if (!mounted) return;
-      showILinkToast(context, '正在$label OpenClash…');
+      showILinkToast(context, '正在$label $_backendLabel…');
       await Future<void>.delayed(const Duration(seconds: 5));
       if (!mounted) return;
       await _refresh();
@@ -1190,7 +1192,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
               ),
               const SizedBox(height: 6),
               Text(
-                '切换会重启 OpenClash，网络短暂中断。点右侧刷新可读取订阅流量。',
+                '切换会重启 $_backendLabel，网络短暂中断。点右侧刷新可读取订阅流量。',
                 style: p.AppTextStyle.caption1
                     .of(context)
                     .copyWith(

@@ -158,6 +158,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('proxy page displays Retuor label when backend is retuor', (
+    tester,
+  ) async {
+    const retuorData = OpenClashData(
+      running: true,
+      backend: 'retuor',
+      version: 'mihomo-test',
+      mode: 'rule',
+      config: 'r3s-openclash.yaml',
+      mixedPort: 7890,
+      groups: [],
+      connections: [],
+      upload: 0,
+      download: 0,
+      uploadTotal: 0,
+      downloadTotal: 0,
+    );
+    await pump(tester, ProxyPage(service: OpenClashService.fake(retuorData)));
+    expect(find.text('Retuor'), findsOneWidget);
+    expect(find.text('OpenClash'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a warm cache renders the proxy page without a request', (
     tester,
   ) async {

@@ -7,8 +7,15 @@ local fs = require "nixio.fs"
 local sys = require "luci.sys"
 local nixio = require "nixio"
 
-local CONFIG_DIR = "/etc/openclash/config"
-local SERVICE = "/etc/init.d/openclash"
+local OC_CONFIG_DIR = "/etc/openclash/config"
+local OC_SERVICE = "/etc/init.d/openclash"
+local OC_CUSTOM_LIST = "/etc/openclash/custom/openclash_custom_rules.list"
+local OC_LOG_FILE = "/tmp/openclash.log"
+local RETUOR_CONFIG_DIR = "/etc/retuor/config"
+local RETUOR_SERVICE = "/etc/init.d/retuor"
+local RETUOR_CUSTOM_LIST = "/etc/retuor/custom/rules.list"
+local RETUOR_LOG_FILE = "/tmp/retuor.log"
+local RETUOR_UPDATER = "/usr/share/retuor/updater.sh"
 local UPGRADE_SCRIPT = "/usr/libexec/ilink-upgrade.sh"
 
 local function quote(value)
@@ -23,12 +30,82 @@ local function capture(command)
     return output
 end
 
+local function uci_get(key)
+    return (capture("/sbin/uci -q get " .. key .. " 2>/dev/null"):gsub("%s+$", ""))
+end
+
+local function read_uci_option(path, section_type, section_name, key)
+    local raw = fs.readfile(path)
+    if not raw then return nil end
+    local in_sec = false
+    for line in raw:gmatch("[^\r\n]+") do
+        local st, sn = line:match("^config%s+([%w_%-]+)%s+['\"]?([%w_%-]+)['\"]?")
+        if not st then
+            st = line:match("^config%s+([%w_%-]+)%s*$")
+        end
+        if st then
+            if section_name then
+                in_sec = (st == section_type and sn == section_name)
+            else
+                in_sec = (st == section_type)
+            end
+        elseif in_sec then
+            local k, v = line:match("^%s*option%s+([%w_%-]+)%s+(.*)$")
+            if k == key then
+                v = v:gsub("^%s+", ""):gsub("%s+$", "")
+                local sq = v:match("^'([^']*)'$")
+                if sq then return sq end
+                local dq = v:match('^"([^"]*)"$')
+                if dq then return dq end
+                return v
+            end
+        end
+    end
+    return nil
+end
+
+local function use_retuor()
+    if not fs.stat(RETUOR_SERVICE) then return false end
+    local r_enabled = read_uci_option("/etc/config/retuor", "retuor", "main", "enabled")
+    if r_enabled == nil then
+        r_enabled = uci_get("retuor.main.enabled")
+    end
+    if r_enabled == "1" then return true end
+    if not fs.stat(OC_SERVICE) then return true end
+    local oc_enabled = read_uci_option("/etc/config/openclash", "openclash", "config", "enable")
+    if oc_enabled == nil then
+        oc_enabled = uci_get("openclash.config.enable")
+    end
+    return oc_enabled ~= "1"
+end
+
+local function proxy_cfg()
+    if use_retuor() then
+        return {
+            backend = "retuor",
+            config_dir = RETUOR_CONFIG_DIR,
+            service = RETUOR_SERVICE,
+            custom_rules = RETUOR_CUSTOM_LIST,
+            log_file = RETUOR_LOG_FILE,
+            procs = { "mihomo" },
+        }
+    end
+    return {
+        backend = "openclash",
+        config_dir = OC_CONFIG_DIR,
+        service = OC_SERVICE,
+        custom_rules = OC_CUSTOM_LIST,
+        log_file = OC_LOG_FILE,
+        procs = { "clash" },
+    }
+end
+
 local function valid_config(name)
     if type(name) ~= "string" or #name > 128 then return false end
     if not name:match("^[%w_%-%.]+%.ya?ml$") or name:find("%.%.") then
         return false
     end
-    local stat = fs.stat(CONFIG_DIR .. "/" .. name)
+    local stat = fs.stat(proxy_cfg().config_dir .. "/" .. name)
     return stat ~= nil and stat.type == "reg"
 end
 
@@ -36,29 +113,58 @@ local function reply(value)
     print(json.stringify(value))
 end
 
-local function subscription_url(name)
-    if type(name) ~= "string" or not name:match("^[%w_%-]+$") then return nil end
-    local raw = fs.readfile("/etc/config/openclash") or ""
+local function uci_section_value(path, section_type, name_key, target_name, value_key)
+    local raw = fs.readfile(path) or ""
     local pending
-    for line in raw:gmatch("[^%c]+") do
-        if line:match("^config%s+config_subscribe") then
-            pending = { name = nil, address = nil }
-        elseif pending then
-            local value = line:match("^%s*option%s+name%s+'([^']*)'")
-            if value then pending.name = value end
-            local address = line:match("^%s*option%s+address%s+'([^']*)'")
-            if address then pending.address = address end
-            if line:match("^config%s") and not line:match("config_subscribe") then
-                if pending.name == name then return pending.address end
-                pending = nil
+    for line in raw:gmatch("[^\r\n]+") do
+        local st = line:match("^config%s+([%w_%-]+)")
+        if st then
+            if pending and pending.name == target_name and pending.value then
+                return pending.value
             end
-            if pending and pending.name == name and pending.address then
-                return pending.address
+            pending = (st == section_type) and { name = nil, value = nil } or nil
+        elseif pending then
+            local k, v = line:match("^%s*option%s+([%w_%-]+)%s+(.*)$")
+            if k then
+                v = v:gsub("^%s+", ""):gsub("%s+$", "")
+                v = v:match("^'([^']*)'$") or v:match('^"([^"]*)"$') or v
+                if k == name_key then pending.name = v end
+                if k == value_key then pending.value = v end
             end
         end
     end
-    if pending and pending.name == name then return pending.address end
+    if pending and pending.name == target_name then return pending.value end
     return nil
+end
+
+local function subscription_url(name)
+    if type(name) ~= "string" or not name:match("^[%w_%-]+$") then return nil end
+    if use_retuor() then
+        return uci_section_value("/etc/config/retuor", "subscription", "name", name, "url")
+    end
+    return uci_section_value("/etc/config/openclash", "config_subscribe", "name", name, "address")
+end
+
+local function read_proxy_meta()
+    local cfg = proxy_cfg()
+    local port, cur
+    if cfg.backend == "retuor" then
+        port = tonumber(uci_get("retuor.main.controller_port")) or 9090
+        cur = uci_get("retuor.main.config_file")
+    else
+        port = tonumber(uci_get("openclash.config.cn_port")) or 9090
+        cur = uci_get("openclash.config.config_path")
+    end
+    if port < 1 or port > 65535 then port = 9090 end
+    if cur == "" then
+        cur = (fs.readfile("/etc/ilink/clash_config") or ""):gsub("%s+", "")
+    end
+    return reply({
+        backend = cfg.backend,
+        config = cur ~= "" and fs.basename(cur) or "",
+        controllerPort = port,
+        configDir = cfg.config_dir,
+    })
 end
 
 local function subscription_info(name)
@@ -183,8 +289,15 @@ local function parse_json_file(path)
 end
 
 local function proxy_credentials()
-    local user = capture("uci -q get openclash.@authentication[0].username"):gsub("%s+$", "")
-    local password = capture("uci -q get openclash.@authentication[0].password"):gsub("%s+$", "")
+    local user, password
+    if use_retuor() then
+        if uci_get("retuor.main.proxy_auth") ~= "1" then return "" end
+        user = uci_get("retuor.main.auth_user")
+        password = uci_get("retuor.main.auth_pass")
+    else
+        user = uci_get("openclash.@authentication[0].username")
+        password = uci_get("openclash.@authentication[0].password")
+    end
     if user == "" then return "" end
     return " --proxy-user " .. quote(user .. ":" .. password)
 end
@@ -202,7 +315,9 @@ end
 local IPCHECK_CACHE = "/tmp/ilink-ipcheck-cache.json"
 
 local function ip_check()
-    local port = capture("uci -q get openclash.config.http_port"):gsub("%s+$", "")
+    local port = use_retuor()
+        and uci_get("retuor.main.mixed_port")
+        or uci_get("openclash.config.http_port")
     if port == "" then port = "7890" end
     local proxy = " --proxy " .. quote("http://127.0.0.1:" .. port) ..
         proxy_credentials()
@@ -397,7 +512,13 @@ end
 local function service_control(body)
     local id = type(body) == "table" and tostring(body.id or "") or ""
     local op = type(body) == "table" and tostring(body.op or "") or ""
-    local svc = SERVICES_MAP[id]
+    local svc
+    if id == "openclash" then
+        local cfg = proxy_cfg()
+        svc = { init = cfg.service, procs = cfg.procs }
+    else
+        svc = SERVICES_MAP[id]
+    end
     if not svc then return reply({ error = "invalid service" }) end
     if op ~= "start" and op ~= "stop" and op ~= "restart" then
         return reply({ error = "invalid operation" })
@@ -417,6 +538,7 @@ end
 local LOG_FILTERS = {
     all = "",
     ilink = "ilink",
+    retuor = "retuor",
     openclash = "openclash",
     ddnsto = "ddnsto",
     kernel = "kern.",
@@ -425,6 +547,20 @@ local LOG_FILTERS = {
     qbittorrent = "qbittorrent",
     fastnet = "fastnet",
 }
+
+local function log_line_matches(line, filter, pattern, retuor_active)
+    if pattern == "" then return true end
+    local lower = line:lower()
+    if filter == "retuor" then
+        return lower:find("retuor", 1, true) or lower:find("mihomo", 1, true)
+    end
+    if filter == "openclash" and retuor_active then
+        return lower:find("retuor", 1, true)
+            or lower:find("mihomo", 1, true)
+            or lower:find("openclash", 1, true)
+    end
+    return lower:find(pattern, 1, true)
+end
 
 local function read_system_logs(body)
     local filter = type(body) == "table" and tostring(body.filter or "all"):lower() or "all"
@@ -435,9 +571,10 @@ local function read_system_logs(body)
     local count = tonumber(type(body) == "table" and body.lines or 80) or 80
     count = math.max(10, math.min(200, math.floor(count)))
     local raw = capture("/sbin/logread -l 300 2>/dev/null")
+    local retuor_active = use_retuor()
     local matched = {}
     for line in raw:gmatch("[^\r\n]+") do
-        if pattern == "" or line:lower():find(pattern, 1, true) then
+        if log_line_matches(line, filter, pattern, retuor_active) then
             if #line > 300 then line = line:sub(1, 300) .. "..." end
             matched[#matched + 1] = line
             if #matched > count then table.remove(matched, 1) end
@@ -788,7 +925,6 @@ end
 
 local CLIENT_POLICIES_FILE = "/etc/ilink/client_policies.json"
 local OC_RULES_FILE = "/etc/ilink/openclash_rules.json"
-local OC_CUSTOM_LIST = "/etc/openclash/custom/openclash_custom_rules.list"
 local WATCHDOG_FILE = "/etc/ilink/watchdog.json"
 
 local function load_json_file(path, fallback)
@@ -898,16 +1034,26 @@ local function sync_all_policies_and_rules(policies_list, oc_rules_list)
         end
     end
 
-    local prev = fs.readfile(OC_CUSTOM_LIST) or ""
+    local cfg = proxy_cfg()
+    local custom_list = cfg.custom_rules
+    local prev = fs.readfile(custom_list) or ""
     local updated = render_custom_rules(prev, managed)
     if updated ~= prev then
-        fs.writefile(OC_CUSTOM_LIST, updated)
+        local dir = fs.dirname and fs.dirname(custom_list)
+        if dir and dir ~= "" then fs.mkdirr(dir) end
+        fs.writefile(custom_list, updated)
     end
     if #managed > 0 then
-        local enabled = capture("/sbin/uci -q get openclash.config.enable_custom_clash_rules 2>/dev/null"):gsub("%s+$", "")
-        if enabled ~= "1" then
-            sys.exec("/sbin/uci set openclash.config.enable_custom_clash_rules='1'")
-            sys.exec("/sbin/uci commit openclash")
+        if cfg.backend == "retuor" then
+            if uci_get("retuor.main.enable_custom_rules") ~= "1" then
+                sys.exec("/sbin/uci set retuor.main.enable_custom_rules='1'")
+                sys.exec("/sbin/uci commit retuor")
+            end
+        else
+            if uci_get("openclash.config.enable_custom_clash_rules") ~= "1" then
+                sys.exec("/sbin/uci set openclash.config.enable_custom_clash_rules='1'")
+                sys.exec("/sbin/uci commit openclash")
+            end
         end
     end
     return updated ~= prev
@@ -1034,11 +1180,15 @@ end
 
 local function import_openclash_config(body)
     if type(body) ~= "table" then return reply({ error = "invalid body" }) end
+    local cfg = proxy_cfg()
     local name = tostring(body.name or "")
     local url = tostring(body.url or "")
     local auto_update = body.autoUpdate == true
     name = name:gsub("%.ya?ml$", "")
-    if not name:match("^[%w_%-]+$") or #name > 64 then
+    local valid_name = cfg.backend == "retuor"
+        and (name:match("^[A-Za-z0-9][A-Za-z0-9_%-]*$") ~= nil and #name <= 60)
+        or (name:match("^[%w_%-]+$") ~= nil and #name <= 64)
+    if not valid_name then
         return reply({ error = "invalid config name" })
     end
     if not url:match("^https://") or #url > 1024 or url:find("[%s%c]") then
@@ -1060,59 +1210,101 @@ local function import_openclash_config(body)
         fs.unlink(tmp)
         return reply({ error = "下载内容不是有效的 Clash/Mihomo 配置文件" })
     end
-    local dest = CONFIG_DIR .. "/" .. name .. ".yaml"
-    fs.mkdirr(CONFIG_DIR)
+    if cfg.backend == "retuor" and fs.stat(RETUOR_UPDATER) then
+        local vout = capture(quote(RETUOR_UPDATER) .. " validate-yaml " .. quote(tmp) .. " 2>&1; echo __VAL_EXIT:$?")
+        local vcode = tonumber(vout:match("__VAL_EXIT:(%d+)")) or 1
+        if vcode ~= 0 then
+            fs.unlink(tmp)
+            local detail = vout:gsub("__VAL_EXIT:%d+%s*$", ""):gsub("[\r\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+            if #detail > 200 then detail = detail:sub(1, 200) .. "..." end
+            return reply({ error = detail ~= "" and ("配置校验失败：" .. detail) or "配置校验失败" })
+        end
+    end
+    local dest = cfg.config_dir .. "/" .. name .. ".yaml"
+    fs.mkdirr(cfg.config_dir)
     capture("/bin/mv -f " .. quote(tmp) .. " " .. quote(dest) .. "; /bin/chmod 0644 " .. quote(dest))
 
     if auto_update then
-        local idx = 0
-        local found = false
-        while true do
-            local existing = capture("/sbin/uci -q get openclash.@config_subscribe[" .. idx .. "].name 2>/dev/null"):gsub("%s+$", "")
-            if existing == "" then break end
-            if existing == name then
-                sys.exec("/sbin/uci set openclash.@config_subscribe[" .. idx .. "].address=" .. quote(url))
-                sys.exec("/sbin/uci set openclash.@config_subscribe[" .. idx .. "].enabled='1'")
-                found = true
-                break
+        if cfg.backend == "retuor" then
+            local idx = 0
+            local found = false
+            while true do
+                local existing = uci_get("retuor.@subscription[" .. idx .. "].name")
+                if existing == "" then break end
+                if existing == name then
+                    sys.exec("/sbin/uci set retuor.@subscription[" .. idx .. "].url=" .. quote(url))
+                    sys.exec("/sbin/uci set retuor.@subscription[" .. idx .. "].enabled='1'")
+                    found = true
+                    break
+                end
+                idx = idx + 1
             end
-            idx = idx + 1
-        end
-        if not found then
-            local sec = capture("/sbin/uci add openclash config_subscribe 2>/dev/null"):gsub("%s+$", "")
-            if sec ~= "" then
-                sys.exec("/sbin/uci set openclash." .. sec .. ".name=" .. quote(name))
-                sys.exec("/sbin/uci set openclash." .. sec .. ".address=" .. quote(url))
-                sys.exec("/sbin/uci set openclash." .. sec .. ".sub_ua='clash-verge/v2.4.5'")
-                sys.exec("/sbin/uci set openclash." .. sec .. ".enabled='1'")
+            if not found then
+                local sec = capture("/sbin/uci add retuor subscription 2>/dev/null"):gsub("%s+$", "")
+                if sec ~= "" then
+                    sys.exec("/sbin/uci set retuor." .. sec .. ".name=" .. quote(name))
+                    sys.exec("/sbin/uci set retuor." .. sec .. ".url=" .. quote(url))
+                    sys.exec("/sbin/uci set retuor." .. sec .. ".ua='clash-verge/v2.4.5'")
+                    sys.exec("/sbin/uci set retuor." .. sec .. ".enabled='1'")
+                end
             end
+            sys.exec("/sbin/uci set retuor.main.sub_auto_update='1'")
+            sys.exec("/sbin/uci commit retuor")
+        else
+            local idx = 0
+            local found = false
+            while true do
+                local existing = uci_get("openclash.@config_subscribe[" .. idx .. "].name")
+                if existing == "" then break end
+                if existing == name then
+                    sys.exec("/sbin/uci set openclash.@config_subscribe[" .. idx .. "].address=" .. quote(url))
+                    sys.exec("/sbin/uci set openclash.@config_subscribe[" .. idx .. "].enabled='1'")
+                    found = true
+                    break
+                end
+                idx = idx + 1
+            end
+            if not found then
+                local sec = capture("/sbin/uci add openclash config_subscribe 2>/dev/null"):gsub("%s+$", "")
+                if sec ~= "" then
+                    sys.exec("/sbin/uci set openclash." .. sec .. ".name=" .. quote(name))
+                    sys.exec("/sbin/uci set openclash." .. sec .. ".address=" .. quote(url))
+                    sys.exec("/sbin/uci set openclash." .. sec .. ".sub_ua='clash-verge/v2.4.5'")
+                    sys.exec("/sbin/uci set openclash." .. sec .. ".enabled='1'")
+                end
+            end
+            sys.exec("/sbin/uci set openclash.config.auto_update='1'")
+            sys.exec("/sbin/uci commit openclash")
         end
-        sys.exec("/sbin/uci set openclash.config.auto_update='1'")
-        sys.exec("/sbin/uci commit openclash")
     end
     return reply({ imported = name .. ".yaml", size = meta.size })
 end
 
 local function delete_openclash_config(body)
     if type(body) ~= "table" then return reply({ error = "invalid body" }) end
+    local cfg = proxy_cfg()
     local name = tostring(body.name or "")
     if not valid_config(name) then
         return reply({ error = "invalid or missing config" })
     end
-    local current = capture("/sbin/uci -q get openclash.config.config_path 2>/dev/null"):gsub("%s+$", "")
-    local target = CONFIG_DIR .. "/" .. name
+    local current = cfg.backend == "retuor"
+        and uci_get("retuor.main.config_file")
+        or uci_get("openclash.config.config_path")
+    local target = cfg.config_dir .. "/" .. name
     if current == target or fs.basename(current) == name then
         return reply({ error = "不能删除正在使用的配置文件" })
     end
     fs.unlink(target)
     local base = (name:gsub("%.ya?ml$", ""))
+    local uci_pkg = cfg.backend == "retuor" and "retuor" or "openclash"
+    local sec_type = cfg.backend == "retuor" and "subscription" or "config_subscribe"
     local idx = 0
     while true do
-        local sub = capture("/sbin/uci -q get openclash.@config_subscribe[" .. idx .. "].name 2>/dev/null"):gsub("%s+$", "")
+        local sub = uci_get(uci_pkg .. ".@" .. sec_type .. "[" .. idx .. "].name")
         if sub == "" then break end
         if sub == base then
-            sys.exec("/sbin/uci delete openclash.@config_subscribe[" .. idx .. "]")
-            sys.exec("/sbin/uci commit openclash")
+            sys.exec("/sbin/uci delete " .. uci_pkg .. ".@" .. sec_type .. "[" .. idx .. "]")
+            sys.exec("/sbin/uci commit " .. uci_pkg)
             break
         end
         idx = idx + 1
@@ -1162,7 +1354,7 @@ end
 local function read_openclash_logs(body)
     local count = tonumber(type(body) == "table" and body.lines or 60) or 60
     count = math.max(10, math.min(120, math.floor(count)))
-    local raw = fs.readfile("/tmp/openclash.log") or ""
+    local raw = fs.readfile(proxy_cfg().log_file) or ""
     local lines = {}
     for line in raw:gmatch("[^\r\n]+") do
         if #line > 280 then line = line:sub(1, 280) .. "..." end
@@ -1173,9 +1365,10 @@ local function read_openclash_logs(body)
 end
 
 local function start_upgrade()
+    local cfg = proxy_cfg()
     local running = {}
     for _, item in ipairs({
-        { name = "openclash", procs = { "clash" } },
+        { name = cfg.backend, procs = cfg.procs },
         { name = "alist", procs = { "alist" } },
         { name = "aria2", procs = { "aria2c" } },
         { name = "qbittorrent", procs = { "qbittorrent-nox" } },
@@ -1224,9 +1417,11 @@ local function call(method)
         if op ~= "start" and op ~= "stop" and op ~= "restart" then
             return reply({ error = "invalid operation" })
         end
-        sys.exec(SERVICE .. " " .. op)
+        sys.exec(quote(proxy_cfg().service) .. " " .. op)
         return reply({ done = op })
     end
+
+    if method == "proxy-meta" then return read_proxy_meta() end
 
     if method == "traffic" then return traffic() end
     if method == "ipcheck" then return ip_check() end
@@ -1298,14 +1493,24 @@ local function call(method)
     end
 
     if method == "switch-config" then
+        local cfg = proxy_cfg()
         if not valid_config(body.name) then
             return reply({ error = "invalid config" })
         end
-        local path = CONFIG_DIR .. "/" .. body.name
-        sys.exec("uci set openclash.config.config_path=" .. quote(path))
-        sys.exec("uci commit openclash")
-        sys.exec(SERVICE .. " restart")
-        return reply({ config = body.name })
+        local path = cfg.config_dir .. "/" .. body.name
+        if cfg.backend == "retuor" then
+            sys.exec("/sbin/uci set retuor.main.config_file=" .. quote(body.name))
+            sys.exec("/sbin/uci commit retuor")
+        else
+            sys.exec("/sbin/uci set openclash.config.config_path=" .. quote(path))
+            sys.exec("/sbin/uci commit openclash")
+        end
+        if fs.stat("/etc/ilink") then
+            fs.writefile("/etc/ilink/clash_config", path .. "\n")
+            sys.exec("chown root:ilink /etc/ilink/clash_config 2>/dev/null; chmod 0640 /etc/ilink/clash_config 2>/dev/null")
+        end
+        sys.exec(quote(cfg.service) .. " restart")
+        return reply({ config = body.name, backend = cfg.backend })
     end
 
     reply({ error = "unknown method" })
@@ -1314,6 +1519,7 @@ end
 if arg[1] == "list" then
     reply({
         openclash = { op = "start|stop|restart" },
+        ["proxy-meta"] = { sample = false },
         ["switch-config"] = { name = "" },
         ["subscription-info"] = { name = "" },
         updates = { refresh = false },
@@ -1352,6 +1558,8 @@ elseif arg[1] == "--test-exports" then
         parse_smartctl = parse_smartctl,
         render_custom_rules = render_custom_rules,
         build_nft_script = build_nft_script,
+        proxy_cfg = proxy_cfg,
+        subscription_url = subscription_url,
     }
 else
     reply({ error = "usage: list|call <method>" })

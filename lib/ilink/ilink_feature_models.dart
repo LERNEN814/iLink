@@ -96,6 +96,7 @@ class OpenClashData {
     required this.download,
     required this.uploadTotal,
     required this.downloadTotal,
+    this.backend = '',
   });
 
   final bool running;
@@ -112,8 +113,11 @@ class OpenClashData {
   final int download;
   final int uploadTotal;
   final int downloadTotal;
+  final String backend;
 
   String get configName => config.split('/').last;
+  String get backendLabel =>
+      backend.toLowerCase() == 'retuor' ? 'Retuor' : 'OpenClash';
 
   factory OpenClashData.fromJson(Map<String, dynamic> json) {
     // The gateway reports the live count in /status and the rows only in
@@ -143,6 +147,7 @@ class OpenClashData {
       download: (json['download'] as num?)?.toInt() ?? 0,
       uploadTotal: (json['uploadTotal'] as num?)?.toInt() ?? 0,
       downloadTotal: (json['downloadTotal'] as num?)?.toInt() ?? 0,
+      backend: json['backend']?.toString() ?? '',
     );
   }
 }

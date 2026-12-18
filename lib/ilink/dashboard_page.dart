@@ -80,6 +80,15 @@ class _DashboardState extends ConsumerState<DashboardPage> {
     }
   }
 
+  String get _proxyServiceLabel {
+    for (final item in _services) {
+      if (item.id == 'openclash' && item.label.isNotEmpty) {
+        return item.label;
+      }
+    }
+    return ref.read(iLinkProvider).openClash?.backendLabel ?? '代理';
+  }
+
   Future<void> _openServiceControl(ServiceState service) async {
     await p.showFloatingDialog<void>(
       context: context,
@@ -94,7 +103,11 @@ class _DashboardState extends ConsumerState<DashboardPage> {
                   p.CardPageRoute<void>(
                     builder: (_) => ILinkLogViewerPage(
                       service: _systemService,
-                      initialFilter: service.id,
+                      initialFilter:
+                          service.id == 'openclash' &&
+                              service.label.toLowerCase() == 'retuor'
+                          ? 'retuor'
+                          : service.id,
                     ),
                   ),
                 ),
@@ -264,7 +277,7 @@ class _DashboardState extends ConsumerState<DashboardPage> {
                         showILinkToast(
                           context,
                           res.reloadRecommended
-                              ? '策略已应用（分流规则需重启 OpenClash 生效）'
+                              ? '策略已应用（分流规则需重启 $_proxyServiceLabel 生效）'
                               : '设备策略已应用',
                           isSuccess: true,
                         );
