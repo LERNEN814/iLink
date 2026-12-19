@@ -1,4 +1,4 @@
-# iLink 路由器受限网关（v1.4.0）
+# iLink 路由器受限网关（v1.5.0）
 
 网关是独立的 `uhttpd -F` + 常驻 Lua 守护进程（`ilinkd.lua`）服务，仅依赖系统已有组件，零 Python/Node 依赖，不修改 LuCI 的 80/443 配置。
 
@@ -16,7 +16,7 @@
 | 自定义规则 | `/etc/retuor/custom/rules.list`（`enable_custom_rules='1'`） | `/etc/openclash/custom/openclash_custom_rules.list` |
 | 订阅段 | `retuor.@subscription`（`name`/`url`/`ua`/`enabled`），导入前调用 `updater.sh validate-yaml` | `openclash.@config_subscribe`（`name`/`address`/`sub_ua`/`enabled`） |
 | 日志文件 | `/tmp/retuor.log` | `/tmp/openclash.log` |
-| 进程 / 服务 | `mihomo` / `/etc/init.d/retuor` | `clash` / `/etc/init.d/openclash` |
+| 进程 / 服务 | `mihomo` / `concord` · `/etc/init.d/retuor` | `clash` / `/etc/init.d/openclash` |
 
 > `/etc/config/retuor` 默认为 `0600 root:root`，低权限 `ilink` 进程不会直接放宽该文件权限，而是通过 root 运行的 `ubus call ilink-action proxy-meta` 读取不含密钥的后端元数据（后端名、当前配置名、配置目录与控制器端口），并在 `openclash.lua` 内缓存 5 秒。
 
@@ -25,7 +25,7 @@
 - **聚合与只读状态**：`GET /v1/dashboard`、`GET /v1/status`、`GET /v1/clients`、`GET /v1/network`
 - **代理控制（Retuor / OpenClash 双后端，密钥留在路由器）**：
   - `GET /v1/openclash/{status,groups,connections,overview,configs,ipcheck,rules,logs,watchdog}`
-  - `POST /v1/openclash/{select,test-delay,group-delay,close,subscription,mode,service,switch-config,rule-action,import-config,delete-config,failover,watchdog-set}`
+  - `POST /v1/openclash/{select,test-delay,group-delay,close,subscription,mode,service,switch-config,core,rule-action,import-config,delete-config,failover,watchdog-set}`
 - **文件、流媒体与外接存储（限定 `/mnt/data_sdb1`）**：
   - `GET /v1/files/{storage,disk-health}`
   - `POST /v1/files/{list,mkdir,rename,remove,download,stream-ticket,upload,copy,move,preview,disk-action}`

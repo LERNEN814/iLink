@@ -305,6 +305,7 @@ local module_routes = {
     ["openclash/mode"] = { module = "openclash", action = "mode", method = "POST" },
     ["openclash/service"] = { module = "openclash", action = "service", method = "POST" },
     ["openclash/switch-config"] = { module = "openclash", action = "switch_config", method = "POST" },
+    ["openclash/core"] = { module = "openclash", action = "switch_core", method = "POST" },
     ["files/storage"] = { module = "files", action = "storage", method = "GET" },
     ["files/list"] = { module = "files", action = "list", method = "POST" },
     ["files/mkdir"] = { module = "files", action = "mkdir", method = "POST" },

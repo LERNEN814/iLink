@@ -132,6 +132,11 @@ class OpenClashService {
     await client!.json('POST', 'openclash/switch-config', {'name': name});
   }
 
+  Future<void> switchCore(String core) async {
+    if (_fakeData != null) return;
+    await client!.json('POST', 'openclash/core', {'core': core});
+  }
+
   Future<void> close(String id) async {
     if (_fakeData != null) return;
     await client!.json('POST', 'openclash/close', {'id': id});

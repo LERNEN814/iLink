@@ -178,6 +178,37 @@ void main() {
     await pump(tester, ProxyPage(service: OpenClashService.fake(retuorData)));
     expect(find.text('Retuor'), findsOneWidget);
     expect(find.text('OpenClash'), findsNothing);
+    expect(find.text('代理内核'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('proxy page shows dual-core switcher when both cores installed', (
+    tester,
+  ) async {
+    const dualCoreData = OpenClashData(
+      running: true,
+      backend: 'retuor',
+      coreType: 'mihomo',
+      runningCore: 'mihomo',
+      installedCores: ['mihomo', 'concord'],
+      version: 'v1.19.34',
+      mode: 'rule',
+      config: 'r3s-openclash.yaml',
+      mixedPort: 7890,
+      groups: [],
+      connections: [],
+      upload: 0,
+      download: 0,
+      uploadTotal: 0,
+      downloadTotal: 0,
+    );
+    await pump(tester, ProxyPage(service: OpenClashService.fake(dualCoreData)));
+    expect(find.text('Mihomo v1.19.34'), findsOneWidget);
+    await tester.tap(find.text('配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('代理内核'), findsOneWidget);
+    expect(find.text('Mihomo'), findsOneWidget);
+    expect(find.text('Concord'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

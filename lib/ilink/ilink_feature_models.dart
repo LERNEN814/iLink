@@ -97,6 +97,9 @@ class OpenClashData {
     required this.uploadTotal,
     required this.downloadTotal,
     this.backend = '',
+    this.coreType = '',
+    this.runningCore = '',
+    this.installedCores = const [],
   });
 
   final bool running;
@@ -114,10 +117,29 @@ class OpenClashData {
   final int uploadTotal;
   final int downloadTotal;
   final String backend;
+  final String coreType;
+  final String runningCore;
+  final List<String> installedCores;
 
   String get configName => config.split('/').last;
   String get backendLabel =>
       backend.toLowerCase() == 'retuor' ? 'Retuor' : 'OpenClash';
+  String get activeCore =>
+      runningCore.isNotEmpty ? runningCore.toLowerCase() : coreType.toLowerCase();
+  String get coreDisplayName => switch (activeCore) {
+    'concord' => 'Concord',
+    'mihomo' => 'Mihomo',
+    _ => '',
+  };
+  String get coreVersionLabel {
+    if (coreDisplayName.isEmpty) return version;
+    if (version.isEmpty) return coreDisplayName;
+    return '$coreDisplayName $version';
+  }
+  bool get supportsCoreSwitch =>
+      backend.toLowerCase() == 'retuor' &&
+      installedCores.contains('mihomo') &&
+      installedCores.contains('concord');
 
   factory OpenClashData.fromJson(Map<String, dynamic> json) {
     // The gateway reports the live count in /status and the rows only in
@@ -148,6 +170,11 @@ class OpenClashData {
       uploadTotal: (json['uploadTotal'] as num?)?.toInt() ?? 0,
       downloadTotal: (json['downloadTotal'] as num?)?.toInt() ?? 0,
       backend: json['backend']?.toString() ?? '',
+      coreType: json['coreType']?.toString() ?? '',
+      runningCore: json['runningCore']?.toString() ?? '',
+      installedCores: (json['installedCores'] as List? ?? const [])
+          .map((item) => '$item'.toLowerCase())
+          .toList(),
     );
   }
 }

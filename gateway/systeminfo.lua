@@ -5,7 +5,7 @@ local sys = require "luci.sys"
 local M = {}
 
 local SERVICES = {
-    { id = "openclash", procs = { "mihomo", "clash" }, label = "OpenClash" },
+    { id = "openclash", procs = { "mihomo", "concord", "clash" }, label = "OpenClash" },
     { id = "alist", procs = { "alist" }, label = "AList" },
     { id = "aria2", procs = { "aria2c" }, label = "Aria2" },
     { id = "qbittorrent", procs = { "qbittorrent-nox" }, label = "qBittorrent" },
@@ -30,15 +30,15 @@ local function openclash_uci_enabled()
 end
 
 local function proxy_service_state(active)
-    local mihomo_up = active["mihomo"] == true
+    local retuor_up = active["mihomo"] == true or active["concord"] == true
     local clash_up = active["clash"] == true
     local retuor_installed = fs.stat and fs.stat("/etc/init.d/retuor") ~= nil
     local oc_installed = fs.stat and fs.stat("/etc/init.d/openclash") ~= nil
     local oc_enabled = openclash_uci_enabled()
-    local is_retuor = mihomo_up
+    local is_retuor = retuor_up
         or (not clash_up and retuor_installed and (not oc_installed or oc_enabled ~= true))
     if is_retuor then
-        return "Retuor", mihomo_up
+        return "Retuor", retuor_up
     end
     return "OpenClash", clash_up
 end

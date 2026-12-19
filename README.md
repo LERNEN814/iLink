@@ -12,13 +12,14 @@
 
 | 产物 | 说明 |
 |---|---|
-| `iLink-v1.4.0-arm64-v8a-public.apk` | Android 64 位（`arm64-v8a`）公开版安装包 |
+| `iLink-v1.5.0-arm64-v8a-public.apk` | Android 64 位（`arm64-v8a`）公开版安装包 |
 | `iLink-vX.Y.Z-arm64-v8a-private.apk` | 本地私有构建分支生成的自用包（含定制校园网认证模块，不公开分发） |
-| `iLink-gateway-v1.4.0.zip` | 路由器侧轻量级 Lua 网关组件（零 Python/Node 运行时依赖） |
-| `SHA256SUMS-v1.4.0` | 发布附件 SHA-256 校验清单 |
+| `iLink-gateway-v1.5.0.zip` | 路由器侧轻量级 Lua 网关组件（零 Python/Node 运行时依赖） |
+| `SHA256SUMS-v1.5.0` | 发布附件 SHA-256 校验清单 |
 
 > [!NOTE]
 > - 历史版本与最新包见 [Releases](https://github.com/LERNEN814/iLink/releases)。
+> - **`v1.5.0` 起配合 [luci-app-retuor v1.1.0-1](https://github.com/LERNEN814/retuor/releases/tag/v1.1.0-1) 支持 `Mihomo` / `Concord` 双内核识别与手机端一键切换**（自动回滚保护，老网关/OpenClash 自动隐藏）。
 > - **`v1.4.0` 起原生支持 [luci-app-retuor](https://github.com/LERNEN814/retuor) 与 OpenClash 双后端自动探测**，保留全部 `/v1/openclash/*` 路由向后兼容。
 > - **关于 `v1.3.0`**：该历史版本 Release 仅发布架构文档（[docs/campus_portal_auth_principle.md](docs/campus_portal_auth_principle.md)），不附带 APK。
 > - 默认构建聚焦 `arm64-v8a` 单一主流手机架构（不再默认生成 `armeabi-v7a` / `x86_64` 包）；未配置正式签名时会自动回退到标准 Android debug keystore，公开分发前请自行替换正式签名密钥。
@@ -31,13 +32,13 @@
 
 - **出口 IP 质量卡片**：探测当前代理出口 IP、网络类型（原生家宽 / 移动网络 / 商业宽带 / 机房 IP）、信誉评分、国家地区、ASN 归属组织与风险标签。
 - **实时 WAN 流量看板**：高频率采样路由器 WAN 接口计数器，双色平滑折线同轴渲染实时下行 / 上行速率，Y 轴按近 60 个样本自适应缩放。
-- **核心服务一键管控（6 大服务）**：实时监控 `Retuor / OpenClash`（自动按 `mihomo`/`clash` 进程与 UCI 状态识别并动态展示标签）、`AList`、`Aria2`、`qBittorrent`、`FastNet`、`DDNSTO`（完整兼容 `ddnsto` / `ddnstod` 进程识别），支持卡片内直接启动 / 停止 / 重启服务或一键跳转对应服务日志。
+- **核心服务一键管控（6 大服务）**：实时监控 `Retuor / OpenClash`（自动按 `mihomo`/`concord`/`clash` 进程与 UCI 状态识别并动态展示标签）、`AList`、`Aria2`、`qBittorrent`、`FastNet`、`DDNSTO`（完整兼容 `ddnsto` / `ddnstod` 进程识别），支持卡片内直接启动 / 停止 / 重启服务或一键跳转对应服务日志。
 - **终端设备策略闭环**：精准过滤 Docker 网桥、隧道及路由本机地址，仅展示 LAN 真实客户端；点击设备可配置**默认 / 强制直连 / 强制代理 / 一键断网 / 带宽限速（Mbps）**（`nftables` 策略 + 代理自定义规则自动同步至 Retuor `/etc/retuor/custom/rules.list` 或 OpenClash），离线设备支持一键发送 **Wake-on-LAN** 唤醒包。
 - 系统硬件信息、内存占比、系统负载与网络接口明细。
 
 ### 2. 代理（Retuor / OpenClash 双后端）
 
-- **双后端自动探测与零路径破坏**：网关通过特权 `ubus` 方法 `ilink-action proxy-meta` 读取真实后端、配置名、配置目录与控制器端口（兼容 `0600 root:root` 的 `/etc/config/retuor`），API 路由保持 `/v1/openclash/*` 向后兼容，App 自动将标题、弹窗与提示文案切换为 `Retuor` 或 `OpenClash`。
+- **双后端与双内核自动探测**：网关通过特权 `ubus` 方法 `ilink-action proxy-meta` 读取真实后端、配置名、配置目录、控制器端口与 Retuor 双内核状态（兼容 `0600 root:root` 的 `/etc/config/retuor`），API 路由保持 `/v1/openclash/*` 向后兼容，App 自动切换为 `Retuor` / `OpenClash` 标签，并在双内核均已安装时于「配置 → 运行模式」提供 **`Mihomo` / `Concord` 分段切换开关**（`POST /v1/openclash/core`，失败自动回滚）。
 - 服务状态展示与启动 / 停止 / 重启控制（服务停止时支持直接在 App 内唤醒启动）。
 - 代理模式切换（规则 / 全局 / 直连），规则分组自动置顶 **`🎯 最终出口`** 分组，支持节点测速（6 路并发池，逐个实时刷新延迟）。
 - **连接诊断与规则回写**：查看实时活跃连接列表，支持单条断开，或点击任意连接一键将其域名/IP 写入自定义分流规则并自动踢除旧连接。
@@ -131,13 +132,13 @@ powershell -ExecutionPolicy Bypass -File .\tool\build_apks.ps1 -PrivateBranch lo
 安装脚本会创建低权限 `ilink` 账号、配置 `ubus` ACL 与 `ilinkd` 常驻服务，并自动优先从 `retuor`（其次 `openclash`）同步控制器密钥与当前配置路径，**不会**开放 LuCI 或通用 `/ubus`。请先阅读 [gateway/README.md](gateway/README.md) 并在维护窗口手动执行：
 
 ```sh
-unzip iLink-gateway-v1.4.0.zip -d ilink-new
+unzip iLink-gateway-v1.5.0.zip -d ilink-new
 cd ilink-new/gateway
 sh install.sh   # 输出手机端配对 Token 与 LAN 证书 SHA-256 指纹
 sh test.sh      # 校验服务状态、认证拦截与路由隔离
 ```
 
-> 配套推荐：在 NanoPi R3S / iStoreOS 24.10 上可使用 [luci-app-retuor](https://github.com/LERNEN814/retuor) 替代 OpenClash；`iLink v1.4.0` 会自动探测并切换至 Retuor 后端，无需额外手动配置。
+> 配套推荐：在 NanoPi R3S / iStoreOS 24.10 上可使用 [luci-app-retuor](https://github.com/LERNEN814/retuor) 替代 OpenClash；`iLink v1.5.0` 会自动探测并切换至 Retuor 后端，并支持在 `Mihomo` / `Concord` 双内核间一键切换。
 
 本地测试与代码规范检查：
 

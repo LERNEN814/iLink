@@ -15,7 +15,7 @@
     },
     "ilink-action": {
       "methods": [
-        "openclash", "proxy-meta", "switch-config", "subscription-info", "updates", "upgrade", "upgrade-status",
+        "openclash", "proxy-meta", "switch-config", "switch-core", "subscription-info", "updates", "upgrade", "upgrade-status",
         "traffic", "exec", "ipcheck", "network-snapshot", "network-backups", "network-restore", "network-confirm",
         "service-control", "logs", "wol", "ports", "tunnel-cert", "disk-health", "disk-action",
         "client-policies", "client-policy", "openclash-rules", "openclash-rule",

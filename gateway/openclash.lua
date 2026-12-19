@@ -82,7 +82,7 @@ local function fallback_meta()
         backend = "retuor"
     elseif oc_enabled == "1" then
         backend = "openclash"
-    elseif process_running({ "mihomo" }) then
+    elseif process_running({ "mihomo", "concord" }) then
         backend = "retuor"
     elseif process_running({ "clash" }) then
         backend = "openclash"
@@ -133,6 +133,9 @@ local function proxy_meta()
                     controllerPort = port,
                     config = fs.basename(tostring(result.config or "")),
                     configDir = tostring(result.configDir or (result.backend == "retuor" and "/etc/retuor/config" or "/etc/openclash/config")),
+                    coreType = type(result.coreType) == "string" and result.coreType or nil,
+                    runningCore = type(result.runningCore) == "string" and result.runningCore or nil,
+                    installedCores = type(result.installedCores) == "table" and result.installedCores or nil,
                 }
                 cached_meta_at = now
                 return cached_meta
@@ -244,6 +247,9 @@ function M.status()
     return {
         running = true,
         backend = meta.backend,
+        coreType = meta.coreType,
+        runningCore = meta.runningCore,
+        installedCores = meta.installedCores,
         version = version.version,
         mode = config.mode,
         mixedPort = config["mixed-port"],
@@ -389,6 +395,17 @@ function M.switch_config(body)
     end
     invalidate_meta()
     return action("switch-config", { name = name })
+end
+
+function M.switch_core(body)
+    local core = type(body) == "table" and tostring(body.core or ""):lower() or ""
+    if core ~= "mihomo" and core ~= "concord" then
+        error("invalid core type")
+    end
+    invalidate_meta()
+    local res = action("switch-core", { core = core })
+    if type(res) == "table" and res.error then error(res.error) end
+    return res
 end
 
 function M.ipcheck()

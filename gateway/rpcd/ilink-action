@@ -87,7 +87,7 @@ local function proxy_cfg()
             service = RETUOR_SERVICE,
             custom_rules = RETUOR_CUSTOM_LIST,
             log_file = RETUOR_LOG_FILE,
-            procs = { "mihomo" },
+            procs = { "mihomo", "concord" },
         }
     end
     return {
@@ -145,12 +145,52 @@ local function subscription_url(name)
     return uci_section_value("/etc/config/openclash", "config_subscribe", "name", name, "address")
 end
 
+local function retuor_core_state()
+    local core_dir = "/etc/retuor/core"
+    local bins = { mihomo = core_dir .. "/mihomo", concord = core_dir .. "/concord" }
+    local installed = {}
+    for _, name in ipairs({ "mihomo", "concord" }) do
+        local st = fs.stat and fs.stat(bins[name]) or nil
+        if st and st.type == "reg" then
+            installed[#installed + 1] = name
+        end
+    end
+    local running_core = ""
+    if fs.dir and fs.readfile then
+        local dir = fs.dir("/proc")
+        if dir then
+            for entry in dir do
+                if entry:match("^%d+$") then
+                    local cmd = fs.readfile("/proc/" .. entry .. "/cmdline") or ""
+                    local exe = cmd:match("^([^%z]+)")
+                    if exe == bins.mihomo then
+                        running_core = "mihomo"
+                        break
+                    elseif exe == bins.concord then
+                        running_core = "concord"
+                        break
+                    end
+                end
+            end
+        end
+    end
+    local core_type = read_uci_option("/etc/config/retuor", "retuor", "main", "core_type") or uci_get("retuor.main.core_type")
+    core_type = tostring(core_type or ""):lower()
+    if core_type ~= "concord" then core_type = "mihomo" end
+    return core_type, running_core, installed
+end
+
 local function read_proxy_meta()
     local cfg = proxy_cfg()
     local port, cur
+    local meta = {}
     if cfg.backend == "retuor" then
         port = tonumber(uci_get("retuor.main.controller_port")) or 9090
         cur = uci_get("retuor.main.config_file")
+        local core_type, running_core, installed = retuor_core_state()
+        meta.coreType = core_type
+        meta.runningCore = running_core
+        meta.installedCores = installed
     else
         port = tonumber(uci_get("openclash.config.cn_port")) or 9090
         cur = uci_get("openclash.config.config_path")
@@ -159,12 +199,11 @@ local function read_proxy_meta()
     if cur == "" then
         cur = (fs.readfile("/etc/ilink/clash_config") or ""):gsub("%s+", "")
     end
-    return reply({
-        backend = cfg.backend,
-        config = cur ~= "" and fs.basename(cur) or "",
-        controllerPort = port,
-        configDir = cfg.config_dir,
-    })
+    meta.backend = cfg.backend
+    meta.config = cur ~= "" and fs.basename(cur) or ""
+    meta.controllerPort = port
+    meta.configDir = cfg.config_dir
+    return reply(meta)
 end
 
 local function subscription_info(name)
@@ -552,11 +591,14 @@ local function log_line_matches(line, filter, pattern, retuor_active)
     if pattern == "" then return true end
     local lower = line:lower()
     if filter == "retuor" then
-        return lower:find("retuor", 1, true) or lower:find("mihomo", 1, true)
+        return lower:find("retuor", 1, true)
+            or lower:find("mihomo", 1, true)
+            or lower:find("concord", 1, true)
     end
     if filter == "openclash" and retuor_active then
         return lower:find("retuor", 1, true)
             or lower:find("mihomo", 1, true)
+            or lower:find("concord", 1, true)
             or lower:find("openclash", 1, true)
     end
     return lower:find(pattern, 1, true)
@@ -1513,6 +1555,34 @@ local function call(method)
         return reply({ config = body.name, backend = cfg.backend })
     end
 
+    if method == "switch-core" then
+        local cfg = proxy_cfg()
+        if cfg.backend ~= "retuor" then
+            return reply({ error = "dual-core switching is only supported on Retuor" })
+        end
+        local core = tostring(body.core or ""):lower()
+        if core ~= "mihomo" and core ~= "concord" then
+            return reply({ error = "invalid core type" })
+        end
+        local target_bin = "/etc/retuor/core/" .. core
+        local st = fs.stat and fs.stat(target_bin) or nil
+        if not st or st.type ~= "reg" then
+            return reply({ error = core .. " binary is not installed" })
+        end
+        local prev = uci_get("retuor.main.core_type")
+        if prev ~= "concord" then prev = "mihomo" end
+        sys.exec("/sbin/uci set retuor.main.core_type=" .. quote(core))
+        sys.exec("/sbin/uci commit retuor")
+        local code = sys.call(quote(cfg.service) .. " restart >/dev/null 2>&1")
+        if code ~= 0 then
+            sys.exec("/sbin/uci set retuor.main.core_type=" .. quote(prev))
+            sys.exec("/sbin/uci commit retuor")
+            sys.call(quote(cfg.service) .. " restart >/dev/null 2>&1")
+            return reply({ error = "failed to switch to " .. core .. "; reverted to " .. prev })
+        end
+        return reply({ ok = true, coreType = core, backend = "retuor" })
+    end
+
     reply({ error = "unknown method" })
 end
 
@@ -1521,6 +1591,7 @@ if arg[1] == "list" then
         openclash = { op = "start|stop|restart" },
         ["proxy-meta"] = { sample = false },
         ["switch-config"] = { name = "" },
+        ["switch-core"] = { core = "" },
         ["subscription-info"] = { name = "" },
         updates = { refresh = false },
         traffic = { sample = false },
@@ -1559,6 +1630,7 @@ elseif arg[1] == "--test-exports" then
         render_custom_rules = render_custom_rules,
         build_nft_script = build_nft_script,
         proxy_cfg = proxy_cfg,
+        retuor_core_state = retuor_core_state,
         subscription_url = subscription_url,
     }
 else

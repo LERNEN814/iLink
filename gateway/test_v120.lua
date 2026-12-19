@@ -113,6 +113,19 @@ for _, item in ipairs(r_svcs) do
     if item.id == "openclash" and item.label == "Retuor" and item.running == true then retuor_up = true end
 end
 assert(retuor_up, "mihomo process must report Retuor running")
+fake_files["/proc/102/comm"] = "concord\n"
+local r_cc = sysinfo.services().services
+local concord_up = false
+for _, item in ipairs(r_cc) do
+    if item.id == "openclash" and item.label == "Retuor" and item.running == true then concord_up = true end
+end
+assert(concord_up, "concord process must report Retuor running")
+fake_stats["/etc/retuor/core/mihomo"] = { type = "reg" }
+fake_stats["/etc/retuor/core/concord"] = { type = "reg" }
+fake_files["/etc/config/retuor"] = "config retuor 'main'\n\toption enabled '1'\n\toption core_type 'concord'\nconfig subscription\n\toption name 'rsub'\n\toption url 'https://retuor.example/sub'\n"
+fake_files["/proc/102/cmdline"] = "/etc/retuor/core/concord\0run\0"
+local c_type, c_run, c_inst = action.retuor_core_state()
+assert(c_type == "concord" and c_run == "concord" and #c_inst == 2)
 proc_list = { "101" }
 local r_stopped = sysinfo.services().services
 local retuor_down = false

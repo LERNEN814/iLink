@@ -281,7 +281,7 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                 ),
                 const SizedBox(height: 10),
                 ILinkKeyValue('配置文件', data.configName, copyable: true),
-                ILinkKeyValue('核心', data.version),
+                ILinkKeyValue('核心', data.coreVersionLabel),
                 ILinkKeyValue('模式', data.mode.toUpperCase()),
                 const SizedBox(height: 12),
                 ILinkInsetRow(
@@ -682,6 +682,35 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
       ),
     );
     return result == true;
+  }
+
+  Future<void> _switchCore(String core) async {
+    final data = _data;
+    if (data == null || data.activeCore == core) return;
+    final label = core == 'concord' ? 'Concord (Rust)' : 'Mihomo (Go)';
+    final caveat = core == 'concord'
+        ? '\n\n注意：Concord v0.1.0+3 已知在 jp_home OpenVPN file provider 上返回 0 节点，如需 OpenVPN 请保留 Mihomo。'
+        : '';
+    final ok = await _confirm(
+      '切换代理内核',
+      '将 Retuor 切换为 $label 并重启服务（短暂断流约 3–8 秒）。如新内核启动失败，网关会自动回滚。$caveat',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _serviceBusy = true);
+    try {
+      await _service.switchCore(core);
+      if (!mounted) return;
+      showILinkToast(context, '正在切换到 $label…');
+      await Future<void>.delayed(
+        Duration(seconds: core == 'concord' ? 4 : 6),
+      );
+      if (!mounted) return;
+      await _refresh();
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _serviceBusy = false);
+    }
   }
 
   Future<void> _switchMode(String mode) async {
@@ -1145,6 +1174,22 @@ class _ProxyPageState extends ConsumerState<ProxyPage> {
                 value: normalizedMode,
                 onChanged: _busy || _serviceBusy ? (_) {} : _switchMode,
               ),
+              if (data.supportsCoreSwitch) ...[
+                const SizedBox(height: 14),
+                Text(
+                  '代理内核',
+                  style: p.AppTextStyle.footnote.of(context, emphasized: true),
+                ),
+                const SizedBox(height: 8),
+                p.SegmentedControl<String>(
+                  segments: const [
+                    ('mihomo', 'Mihomo'),
+                    ('concord', 'Concord'),
+                  ],
+                  value: data.activeCore == 'concord' ? 'concord' : 'mihomo',
+                  onChanged: _busy || _serviceBusy ? (_) {} : _switchCore,
+                ),
+              ],
               const SizedBox(height: 14),
               Row(
                 children: [

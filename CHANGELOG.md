@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.5.0 — 2026-12-19
+
+配合 [luci-app-retuor v1.1.0-1](https://github.com/LERNEN814/retuor/releases/tag/v1.1.0-1) 支持 **Mihomo / Concord 双内核可插拔识别与手机端一键切换**。**需要同步更新网关**（新增 `ubus` 方法 `ilink-action switch-core` 与 `POST /v1/openclash/core`）。
+
+- **网关双内核适配**：
+  - [gateway/rpcd/ilink-action](gateway/rpcd/ilink-action)：进程探测与系统日志过滤扩展至 `concord`；新增 `retuor_core_state()`，在 `proxy-meta` 中透传 `coreType`、`runningCore`、`installedCores`；新增 `switch-core`（严格白名单 `mihomo | concord`、二进制存在校验、重启失败自动回滚回原内核）。
+  - [gateway/openclash.lua](gateway/openclash.lua)、[gateway/gateway.lua](gateway/gateway.lua)、[gateway/ubus-acl.json](gateway/ubus-acl.json)：暴露 `POST /v1/openclash/core` 并在 `/v1/openclash/status`（及 `overview`）下发可选双内核字段；授权 `ilink` 调用 `switch-core`。
+  - [gateway/systeminfo.lua](gateway/systeminfo.lua)：`mihomo` 与 `concord` 均识别为 `Retuor` 运行中。
+- **客户端 UI 与模型**：
+  - [lib/ilink/ilink_feature_models.dart](lib/ilink/ilink_feature_models.dart) / [lib/ilink/ilink_feature_api.dart](lib/ilink/ilink_feature_api.dart)：`OpenClashData` 新增 `coreType`、`runningCore`、`installedCores` 与 `supportsCoreSwitch` / `coreVersionLabel`；新增 `OpenClashService.switchCore()`。
+  - [lib/ilink/proxy_page.dart](lib/ilink/proxy_page.dart)：顶部「核心」展示内核名与版本；在「配置 → 运行模式」卡片中，检测到 Retuor 双内核均已安装时显示 **`代理内核` 分段开关（`Mihomo` / `Concord`）**（切至 `Concord` 附 `jp_home` OpenVPN 已知限制提示），对 OpenClash 或老网关自动隐藏。
+- **测试与发布**：
+  - 扩充 [gateway/test_openclash.lua](gateway/test_openclash.lua)、[gateway/test_v120.lua](gateway/test_v120.lua) 与 [test/ilink_feature_pages_test.dart](test/ilink_feature_pages_test.dart)；发布 `iLink-v1.5.0-arm64-v8a-public.apk`、`iLink-gateway-v1.5.0.zip` 与 `SHA256SUMS-v1.5.0`。
+
 ## v1.4.0 — 2026-12-19
 
 原生适配 [luci-app-retuor](https://github.com/LERNEN814/retuor) 并实现 **Retuor / OpenClash 双后端自动探测**。**需要同步更新网关**（新增 `ubus` 方法 `ilink-action proxy-meta` 与对应 `ubus-acl.json` 授权）。

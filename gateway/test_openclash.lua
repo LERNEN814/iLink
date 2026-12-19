@@ -106,7 +106,13 @@ package.preload["ubus"] = function()
                         config = "r3s-openclash.yaml",
                         controllerPort = 19090,
                         configDir = "/etc/retuor/config",
+                        coreType = "concord",
+                        runningCore = "concord",
+                        installedCores = { "mihomo", "concord" },
                     }, 0
+                end
+                if obj == "ilink-action" and method == "switch-core" then
+                    return { ok = true, coreType = "mihomo", backend = "retuor" }, 0
                 end
                 return {}, 0
             end,
@@ -117,6 +123,10 @@ end
 local retuor_clash = assert(loadfile("gateway/openclash.lua"))()
 local r_status = retuor_clash.status()
 assert(r_status.backend == "retuor", "expected retuor backend, got " .. tostring(r_status.backend))
+assert(r_status.coreType == "concord" and r_status.runningCore == "concord")
+assert(#r_status.installedCores == 2)
+assert(retuor_clash.switch_core({ core = "Mihomo" }).coreType == "mihomo")
+assert(not pcall(retuor_clash.switch_core, { core = "meow" }))
 assert(r_status.config == "r3s-openclash.yaml")
 assert(last_port == 19090)
 print("OpenClash & Retuor chunked HTTP, filtering and fixed-route tests: OK")
